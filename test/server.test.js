@@ -1,5 +1,6 @@
 /* global AbortController, crypto, structuredClone */
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { activate } from '../server.js'
 
@@ -311,11 +312,13 @@ test('manages typed script settings and write-only secrets', async () => {
   await harness.dispose()
 })
 
-test('installs the Revnovel example as a disabled script', async () => {
+test('imports a Revnovel script bundle as a disabled script', async () => {
   const harness = createHarness()
   await activate(harness.ctx)
-  const installed = await harness.rpc('js-extension-points.installExampleScript', { exampleId: 'revnovel-narrative-rewriter' })
+  const bundle = await readRevnovelBundle()
+  const installed = await harness.rpc('js-extension-points.importScript', { bundle })
   assert.equal(installed.script.enabled, false)
+  assert.equal(installed.script.activeSourceSha256, '')
   assert.equal(installed.script.runtime, 'server')
   assert.equal(installed.script.settings.length, 6)
   assert.equal(installed.script.capabilities.narrative.postprocess, true)
@@ -326,10 +329,25 @@ test('installs the Revnovel example as a disabled script', async () => {
   await harness.dispose()
 })
 
+test('rejects invalid script bundle files', async () => {
+  const harness = createHarness()
+  await activate(harness.ctx)
+  await assert.rejects(
+    () => harness.rpc('js-extension-points.importScript', { bundle: { format: 'unknown', formatVersion: 1, script: {} } }),
+    /不支持的脚本文件格式/,
+  )
+  await assert.rejects(
+    () => harness.rpc('js-extension-points.importScript', { bundle: { format: 'loom-js-extension-script', formatVersion: 99, script: {} } }),
+    /不支持的脚本文件版本/,
+  )
+  await harness.dispose()
+})
+
 test('runs the migrated Revnovel example through script settings, credentials, and narrative processing', async () => {
   const harness = createHarness()
   await activate(harness.ctx)
-  const installed = await harness.rpc('js-extension-points.installExampleScript', { exampleId: 'revnovel-narrative-rewriter' })
+  const bundle = await readRevnovelBundle()
+  const installed = await harness.rpc('js-extension-points.importScript', { bundle })
   const recordId = installed.script.recordId
   await harness.rpc('js-extension-points.saveScriptSettings', {
     recordId,
@@ -503,6 +521,10 @@ test('registers Agent Tools and gates script save with user approval', async () 
   assert.equal('source' in saved.script, false)
   await harness.dispose()
 })
+
+async function readRevnovelBundle() {
+  return JSON.parse(await readFile(new URL('../examples/revnovel-narrative-rewriter.loom-script.json', import.meta.url), 'utf8'))
+}
 
 function sseResponse(chunks) {
   const encoder = new TextEncoder()

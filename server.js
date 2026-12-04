@@ -1,6 +1,5 @@
 /* global structuredClone */
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
 import {
   SCRIPT_RECORD_TYPE,
   SCRIPT_SCOPE,
@@ -9,6 +8,7 @@ import {
   normalizeScriptCapabilities,
 } from './lib/capabilities.js'
 import { createScriptRuntime, normalizeScriptData, toScriptEntry } from './lib/script-runtime.js'
+import { readScriptBundle } from './lib/script-bundle.js'
 import {
   findSecretSetting,
   normalizeScriptSettings,
@@ -21,26 +21,6 @@ import {
 const SCRIPT_RUNTIMES = new Set(['server', 'client', 'client-worker'])
 const MAX_NAME_LENGTH = 255
 const MAX_DESCRIPTION_LENGTH = 4096
-const EXAMPLE_SCRIPTS = {
-  'revnovel-narrative-rewriter': {
-    name: 'Revnovel 正文润色',
-    description: '通过 Revnovel 原文改写服务处理叙事正文；支持长正文分段、自动改写和消息底部手动操作。',
-    sourceUrl: new URL('./examples/revnovel-narrative-rewriter.js', import.meta.url),
-    settings: [
-      { key: 'apiKey', type: 'secret', label: 'Revnovel API Key', description: '保存在宿主 SecretStore 中，仅由脚本在调用 Revnovel 时借用。', required: true, placeholder: 'sk-rw-...' },
-      { key: 'baseUrl', type: 'text', label: '原文改写 Base URL', description: '默认使用 https://revnovel.org/core/v1；脚本会请求该地址下的 /chat/completions。', default: 'https://revnovel.org/core/v1' },
-      { key: 'model', type: 'text', label: '模型（可选）', description: '留空时不发送 model 字段。', default: '' },
-      { key: 'autoApply', type: 'boolean', label: '自动改写', description: '开启后最终叙事正文会自动经过 Revnovel 改写。', default: false },
-      { key: 'timeoutMs', type: 'number', label: '每段超时毫秒数', default: 180000, min: 30000, max: 300000, step: 1000 },
-      { key: 'maxChars', type: 'number', label: '整篇最大正文长度', default: 30000, min: 1000, max: 200000, step: 1000 },
-    ],
-    capabilities: {
-      settings: { read: true },
-      credentials: { use: ['apiKey'] },
-      narrative: { postprocess: true },
-    },
-  },
-}
 
 export async function activate(ctx) {
   const logger = ctx.logger.child('runtime')
@@ -206,23 +186,28 @@ export async function activate(ctx) {
     }
   }
 
-  async function installExampleScript(params) {
-    const input = readObject(params, 'installExampleScript params')
-    const exampleId = readString(input.exampleId, 'exampleId')
-    const example = EXAMPLE_SCRIPTS[exampleId]
-    if (!example) throw new Error(`Unknown example script: ${exampleId}`)
-    const source = await readFile(example.sourceUrl, 'utf8')
+  async function importScript(params) {
+    const input = readObject(params, 'importScript params')
+    const payload = readScriptBundle(input.bundle)
+    const name = readString(payload.name, 'name', MAX_NAME_LENGTH)
+    const source = readString(payload.source, 'source', SCRIPT_SOURCE_MAX_BYTES)
+    const runtimeKind = readRuntime(payload.runtime)
+    const description = readOptionalString(payload.description, 'description', MAX_DESCRIPTION_LENGTH)
+    const suggestedOrder = readOptionalInteger(payload.suggestedOrder, 'suggestedOrder')
+    const capabilities = normalizeScriptCapabilities(payload.capabilities)
+    const settings = normalizeScriptSettings(payload.settings ?? [])
     const data = {
       schemaVersion: 1,
-      name: example.name,
-      description: example.description,
-      runtime: 'server',
+      name,
+      ...(description === undefined ? {} : { description }),
+      runtime: runtimeKind,
       source,
       sourceSha256: sha256(source),
       activeSourceSha256: '',
       enabled: false,
-      capabilities: normalizeScriptCapabilities(example.capabilities),
-      settings: normalizeScriptSettings(example.settings),
+      capabilities,
+      settings,
+      ...(suggestedOrder === undefined ? {} : { suggestedOrder }),
     }
     const record = await ctx.storage.records.create({ scope: SCRIPT_SCOPE, recordType: SCRIPT_RECORD_TYPE, data })
     await runtime.reconcile()
@@ -267,7 +252,7 @@ export async function activate(ctx) {
   ctx.rpc.register('js-extension-points.saveScriptSettings', saveScriptSettings)
   ctx.rpc.register('js-extension-points.setScriptSecret', setScriptSecret)
   ctx.rpc.register('js-extension-points.removeScriptSecret', removeScriptSecret)
-  ctx.rpc.register('js-extension-points.installExampleScript', installExampleScript)
+  ctx.rpc.register('js-extension-points.importScript', importScript)
   ctx.rpc.register('js-extension-points.listActiveScripts', listActiveScripts)
   ctx.rpc.register('js-extension-points.listHooks', listHooks)
   ctx.rpc.register('js-extension-points.saveScript', saveScript)

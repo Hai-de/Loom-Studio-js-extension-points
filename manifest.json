@@ -77,7 +77,7 @@
             "name": "js-extension-points.removeScriptSecret"
           },
           {
-            "name": "js-extension-points.installExampleScript"
+            "name": "js-extension-points.importScript"
           }
         ],
         "dynamicHookHandlers": [

@@ -1,5 +1,11 @@
-/* global document, window */
+/* global Blob, document, URL, window */
 import { createClientScriptRuntime } from './lib/client-script-runtime.js'
+import { createScriptBundle } from './lib/script-bundle.js'
+
+function safeFileName(value) {
+  const name = String(value).trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/[. ]+$/g, '').slice(0, 100)
+  return name || 'script'
+}
 
 const rendererDefinition = {
   id: 'scripts',
@@ -24,6 +30,8 @@ const defaultCapabilities = {
   credentials: { use: [] },
   narrative: { postprocess: false },
 }
+
+const MAX_IMPORT_BYTES = 2_000_000
 
 const defaultSource = `export async function activate(api) {
   const handle = await api.hooks.register({
@@ -111,9 +119,15 @@ export function activate(ctx) {
       const headerActions = doc.createElement('div')
       headerActions.className = 'actions'
       const newButton = button('新建', () => newScript())
-      const exampleButton = button('导入 Revnovel 模板', () => runAction(installRevnovelExample))
+      const importInput = doc.createElement('input')
+      importInput.type = 'file'
+      importInput.accept = '.loom-script.json,application/json,.json'
+      importInput.hidden = true
+      importInput.addEventListener('change', () => { void runAction(importScriptFile) })
+      const importButton = button('导入文件', () => importInput.click())
+      const exportButton = button('导出文件', () => runAction(exportScript))
       const refreshButton = button('刷新', () => runAction(loadScripts))
-      headerActions.append(newButton, exampleButton, refreshButton)
+      headerActions.append(newButton, importButton, exportButton, refreshButton)
       header.append(heading, headerActions)
 
       const layout = doc.createElement('div')
@@ -187,7 +201,7 @@ export function activate(ctx) {
 
       editor.append(nameLabel, runtimeLabel, sourceLabel, capabilitiesLabel, settingsSchemaLabel, settingsValues, settingsStatus, status, actions, hooksOutput)
       layout.append(list, editor)
-      shell.append(header, layout)
+      shell.append(header, layout, importInput)
       root.append(style, shell)
 
       function button(label, action, className = '') {
@@ -202,7 +216,8 @@ export function activate(ctx) {
       function updateControls() {
         const busy = state.busy
         newButton.disabled = busy
-        exampleButton.disabled = busy
+        importButton.disabled = busy
+        exportButton.disabled = busy
         refreshButton.disabled = busy
         saveButton.disabled = busy
         enableButton.disabled = busy || !state.entry
@@ -469,15 +484,57 @@ export function activate(ctx) {
         settingsStatus.textContent = `Secret 已清除：${key}`
       }
 
-      async function installRevnovelExample() {
-        const result = await ctx.rpc.call('js-extension-points.installExampleScript', {
-          exampleId: 'revnovel-narrative-rewriter',
+      async function importScriptFile() {
+        const file = importInput.files?.[0]
+        try {
+          if (!file) throw new Error('请选择要导入的脚本文件')
+          if (file.size > MAX_IMPORT_BYTES) throw new Error(`脚本文件过大，最大允许 ${MAX_IMPORT_BYTES} 字节`)
+          let bundle
+          try {
+            bundle = JSON.parse(await file.text())
+          } catch (error) {
+            throw new Error(`脚本文件不是有效 JSON：${error instanceof Error ? error.message : String(error)}`)
+          }
+          const result = await ctx.rpc.call('js-extension-points.importScript', { bundle })
+          state.entry = result.script
+          state.selected = result.script.recordId
+          await loadScripts()
+          await selectScript(result.script.recordId)
+          setStatus(`已导入 ${file.name}，但尚未执行。导入文件不会自动运行代码；请检查源码、能力与设置，确认后再点击“启用并执行”。`)
+        } finally {
+          importInput.value = ''
+        }
+      }
+
+      function currentBundle(name) {
+        if (!sourceInput.value.trim()) throw new Error('脚本源码为空，无法导出')
+        return createScriptBundle({
+          name,
+          ...(state.entry?.description === undefined ? {} : { description: state.entry.description }),
+          runtime: runtimeInput.value,
+          source: sourceInput.value,
+          capabilities: parseCapabilities(),
+          settings: parseSettingsSchema(),
+          ...(state.entry?.suggestedOrder === undefined ? {} : { suggestedOrder: state.entry.suggestedOrder }),
         })
-        state.entry = result.script
-        state.selected = result.script.recordId
-        await loadScripts()
-        await selectScript(result.script.recordId)
-        setStatus('已导入 Revnovel 模板，但尚未执行。请设置 API Key 和脚本设置，然后点击“启用并执行”。')
+      }
+
+      async function exportScript() {
+        const name = nameInput.value.trim() || state.entry?.name || '未命名脚本'
+        const bundle = currentBundle(name)
+        const fileName = `${safeFileName(name)}.loom-script.json`
+        const blob = new Blob([`${JSON.stringify(bundle, null, 2)}\n`], { type: 'application/json' })
+        const url = URL.createObjectURL(blob)
+        try {
+          const anchor = doc.createElement('a')
+          anchor.href = url
+          anchor.download = fileName
+          anchor.click()
+        } finally {
+          setTimeout(() => URL.revokeObjectURL(url), 0)
+        }
+        setStatus(`已导出 ${fileName}。
+脚本文件包含源码、能力和设置 Schema；不会包含 Secret 或已保存的设置值。`)
       }
 
       async function saveScript() {
@@ -486,6 +543,8 @@ export function activate(ctx) {
           runtime: runtimeInput.value,
           source: sourceInput.value,
           settings: parseSettingsSchema(),
+          ...(state.entry?.description === undefined ? {} : { description: state.entry.description }),
+          ...(state.entry?.suggestedOrder === undefined ? {} : { suggestedOrder: state.entry.suggestedOrder }),
           ...(state.entry ? { recordId: state.entry.recordId, expectedVersion: state.entry.recordVersion } : {}),
         }
         const result = await ctx.rpc.call('js-extension-points.saveScript', params)

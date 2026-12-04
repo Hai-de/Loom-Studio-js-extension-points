@@ -29,7 +29,7 @@ Loom Studio 宿主级 Hook API 的首个运行时消费者。
 - `js-extension-points.saveScriptSettings`
 - `js-extension-points.setScriptSecret`
 - `js-extension-points.removeScriptSecret`
-- `js-extension-points.installExampleScript`
+- `js-extension-points.importScript`
 - `js-extension-points.saveScript`
 - `js-extension-points.authorizeScript`
 - `js-extension-points.deleteScript`
@@ -41,7 +41,7 @@ Loom Studio 宿主级 Hook API 的首个运行时消费者。
 1. 安装并启用 `js-extension-points` 的 Server 与 Client 模块；
 2. 在扩展授权面板授予 Server 和 Client 模块所需的 `hooks.handle`、`hooks.define`、`hooks.invoke`；
 3. 打开扩展工作台的 “JS Extension Points” 面板；
-4. 新建脚本、保存源码，再点击“启用并执行”并确认源码哈希与能力；
+4. 新建脚本，或通过“导入文件”载入 `.loom-script.json`，保存源码后再点击“启用并执行”并确认源码哈希与能力；
 5. 点击“查看 Hook 注册表”检查当前可见的 Server / Client Hook Contract 与 Handler；
 6. Agent Tool 可列出、保存和授权脚本；保存不执行，授权执行必须经过宿主针对每次调用的工具审批，不提供持久免审。
 
@@ -76,6 +76,45 @@ Client：
 - `loom.client.notification.transform`：transform，通知显示前转换；
 - `loom.client.renderer.mounted` / `loom.client.renderer.disposed`：observe；
 - `loom.client.extensionActivated` / `loom.client.extensionDisposed`：observe。
+
+## 脚本文件导入/导出
+
+工作台顶部提供通用的“导入文件”和“导出文件”，不再内置任何硬编码模板按钮。
+
+导出文件格式为 `.loom-script.json`：
+
+```json
+{
+  "format": "loom-js-extension-script",
+  "formatVersion": 1,
+  "exportedAt": "2026-12-05T00:00:00.000Z",
+  "script": {
+    "name": "脚本名",
+    "description": "可选",
+    "runtime": "server",
+    "source": "export async function activate(api) { ... }",
+    "capabilities": {},
+    "settings": []
+  }
+}
+```
+
+导出内容包含：
+
+- 当前编辑器中的源码；
+- runtime；
+- 脚本级能力；
+- 设置 Schema；
+- name / description / suggestedOrder。
+
+不会导出：
+
+- Secret 明文；
+- 已保存的 Secret 状态；
+- 非 Secret 设置值；
+- Record ID、运行状态或源码哈希。
+
+导入时会由 Server 重新校验源码、能力与设置 Schema，并创建一个**未启用**的新 Script Record。导入不会执行代码，也不会自动信任能力；必须再次确认源码哈希和 capability grants 后才能启用。
 
 ## 脚本设置与 Secret
 
@@ -121,9 +160,13 @@ await api.narrative.registerPostprocessor({
 
 脚本停止或刷新时，插件会自动释放 Postprocessor。宿主 Narrative UI 会使用注册时的 label/description 展示手动操作，并把自动/手动模式、target、signal 和 progress 回调传入脚本。
 
-## Revnovel 迁移模板
+## Revnovel 迁移文件
 
-工作台顶部提供“导入 Revnovel 模板”。导入后会创建一个**未启用**的 Server 脚本，包含：
+Revnovel 迁移脚本已改为普通脚本文件，不再由工作台硬编码导入：
+
+`examples/revnovel-narrative-rewriter.loom-script.json`
+
+通过工作台“导入文件”选择该文件即可创建一个**未启用**的 Server 脚本，包含：
 
 - 原 Revnovel 分段、SSE 解析和合并逻辑；
 - Base URL、Model、AutoApply、Timeout、MaxChars 设置；
@@ -131,7 +174,7 @@ await api.narrative.registerPostprocessor({
 - Narrative Postprocessor 注册；
 - 自动模式关闭时不调用外部服务。
 
-用户需要设置 API Key、确认设置，并重新点击“启用并执行”后才会运行。
+导入后需要填写 API Key、确认设置，并点击“启用并执行”后才会运行。
 
 ## Client 脚本
 
