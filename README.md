@@ -9,7 +9,8 @@ Loom Studio 宿主级 Hook API 的首个运行时消费者。
 - Server 脚本通过 `activate(api)` 注册 observe Hook Handler，或定义 `js-extension-points.user.*` 动态 Hook Contract；
 - 脚本级能力由 Record 中的 `capabilities` 控制；
 - 脚本可访问 Record、Config、State、History 的受权子集；
-- Client / Client Worker 脚本运行时和编辑器 UI 尚未接入。
+- Client 脚本管理面板已接入，可在扩展工作台创建、编辑、保存、启用和停用 Server 脚本；
+- Client / Client Worker 用户脚本执行运行时尚未接入。
 
 宿主 API 方案见仓库根目录：
 
@@ -25,6 +26,14 @@ Loom Studio 宿主级 Hook API 的首个运行时消费者。
 - `js-extension-points.deleteScript`
 - `js-extension-points.listRuntime`
 - `js-extension-points.reconcileScripts`
+
+## 使用
+
+1. 安装并启用 `js-extension-points` 的 Server 与 Client 模块；
+2. 在扩展授权面板授予 Server 模块所需的 `hooks.handle`、`hooks.define`、`hooks.invoke`；
+3. 打开扩展工作台的 “JS Extension Points” 面板；
+4. 新建脚本、保存源码，再点击“启用并执行”并确认源码哈希与能力；
+5. 不支持自动执行的 Agent Tool；当前执行入口只有用户显式点击确认。
 
 ## 验证
 

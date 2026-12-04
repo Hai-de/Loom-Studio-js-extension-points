@@ -1,0 +1,346 @@
+const rendererDefinition = {
+  id: 'scripts',
+  name: 'JS Extension Points',
+  surface: 'shell.workspace-panel',
+  instanceScope: 'workspace',
+  adapter: 'shadow',
+  fallback: 'hidden',
+}
+
+const defaultCapabilities = {
+  hooks: {
+    handle: ['loom.*'],
+    define: ['js-extension-points.user.*'],
+    invoke: ['js-extension-points.*'],
+  },
+  records: { read: false, write: false },
+  configs: { read: false, write: false },
+  state: { read: false, subscribe: false, write: false },
+  history: { read: false },
+}
+
+const defaultSource = `export async function activate(api) {
+  const handle = await api.hooks.register({
+    hookId: 'loom.extension.activated',
+    version: 1,
+    key: 'my-observer',
+    async handler(payload, context) {
+      api.logger.info('Extension activated', {
+        event: 'my.hook.observed',
+        data: payload,
+      })
+    },
+  })
+
+  return {
+    dispose: () => handle.dispose(),
+  }
+}
+`
+
+export function activate(ctx) {
+  const registration = ctx.renderers.register(rendererDefinition, {
+    mount(root) {
+      const doc = root.ownerDocument ?? document
+      const state = {
+        scripts: [],
+        runtime: [],
+        selected: undefined,
+        entry: undefined,
+        busy: false,
+      }
+
+      const style = doc.createElement('style')
+      style.textContent = `
+        :host { color: var(--loom-color-text); font-family: var(--loom-font-family-sans); }
+        .shell { display: grid; gap: 14px; padding: 18px; box-sizing: border-box; min-height: 100%; }
+        .header, .actions, .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+        .header { justify-content: space-between; }
+        h2, h3, p { margin: 0; }
+        h2 { font-size: var(--loom-font-size-4); }
+        h3 { font-size: var(--loom-font-size-2); }
+        small, .meta { color: var(--loom-color-text-muted); font-size: var(--loom-font-size-1); }
+        .layout { display: grid; grid-template-columns: minmax(190px, 250px) minmax(0, 1fr); gap: 14px; min-height: 0; }
+        .list { display: grid; gap: 6px; align-content: start; }
+        .script { text-align: left; border: 1px solid var(--loom-color-border); background: var(--loom-color-surface); color: inherit; border-radius: var(--loom-radius-control); padding: 8px 10px; cursor: pointer; }
+        .script[aria-current="true"] { border-color: var(--loom-color-accent); background: var(--loom-color-accent-soft); }
+        .script strong, .script small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .editor { display: grid; gap: 10px; min-width: 0; }
+        label { display: grid; gap: 4px; font-size: var(--loom-font-size-1); }
+        input, textarea { box-sizing: border-box; width: 100%; border: 1px solid var(--loom-color-border); border-radius: var(--loom-radius-control); background: var(--loom-color-surface-inset); color: inherit; padding: 7px 9px; font: inherit; }
+        textarea { resize: vertical; }
+        textarea.source { min-height: 300px; font-family: var(--loom-font-family-mono); font-size: 12px; line-height: 1.45; tab-size: 2; }
+        textarea.capabilities { min-height: 150px; font-family: var(--loom-font-family-mono); font-size: 11px; line-height: 1.4; }
+        button { border: 1px solid var(--loom-color-border); border-radius: var(--loom-radius-control); background: var(--loom-color-surface); color: inherit; padding: 6px 10px; cursor: pointer; }
+        button.primary { border-color: var(--loom-color-accent); background: var(--loom-color-accent); color: var(--loom-color-accent-foreground); }
+        button.danger { color: var(--loom-color-danger); }
+        button:disabled { cursor: not-allowed; opacity: .55; }
+        .status { border-radius: var(--loom-radius-control); padding: 8px 10px; background: var(--loom-color-surface-subtle); min-height: 1.4em; white-space: pre-wrap; }
+        .status[data-error="true"] { color: var(--loom-color-danger); }
+        .empty { color: var(--loom-color-text-muted); padding: 12px 0; }
+        @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } textarea.source { min-height: 220px; } }
+      `
+
+      const shell = doc.createElement('section')
+      shell.className = 'shell'
+      const header = doc.createElement('header')
+      header.className = 'header'
+      const heading = doc.createElement('div')
+      const title = doc.createElement('h2')
+      title.textContent = 'JS Extension Points'
+      const subtitle = doc.createElement('small')
+      subtitle.textContent = '可信本地 Server 脚本。保存不会执行；启用前必须确认源码哈希与能力。'
+      heading.append(title, subtitle)
+      const headerActions = doc.createElement('div')
+      headerActions.className = 'actions'
+      const newButton = button('新建', () => newScript())
+      const refreshButton = button('刷新', () => runAction(loadScripts))
+      headerActions.append(newButton, refreshButton)
+      header.append(heading, headerActions)
+
+      const layout = doc.createElement('div')
+      layout.className = 'layout'
+      const list = doc.createElement('div')
+      list.className = 'list'
+      const editor = doc.createElement('div')
+      editor.className = 'editor'
+
+      const nameLabel = doc.createElement('label')
+      nameLabel.textContent = '名称'
+      const nameInput = doc.createElement('input')
+      nameInput.placeholder = '脚本名称'
+      nameLabel.append(nameInput)
+
+      const sourceLabel = doc.createElement('label')
+      sourceLabel.textContent = 'JavaScript 源码'
+      const sourceInput = doc.createElement('textarea')
+      sourceInput.className = 'source'
+      sourceInput.spellcheck = false
+      sourceLabel.append(sourceInput)
+
+      const capabilitiesLabel = doc.createElement('label')
+      capabilitiesLabel.textContent = '脚本级能力（JSON）'
+      const capabilitiesInput = doc.createElement('textarea')
+      capabilitiesInput.className = 'capabilities'
+      capabilitiesInput.spellcheck = false
+      capabilitiesLabel.append(capabilitiesInput)
+
+      const actions = doc.createElement('div')
+      actions.className = 'actions'
+      const saveButton = button('保存源码', () => runAction(saveScript), 'primary')
+      const enableButton = button('启用并执行', () => runAction(enableScript), 'primary')
+      const disableButton = button('停用', () => runAction(disableScript))
+      const deleteButton = button('删除', () => runAction(deleteScript), 'danger')
+      const reconcileButton = button('重载运行时', () => runAction(reconcileRuntime))
+      actions.append(saveButton, enableButton, disableButton, reconcileButton, deleteButton)
+
+      const status = doc.createElement('div')
+      status.className = 'status'
+      status.setAttribute('role', 'status')
+
+      editor.append(nameLabel, sourceLabel, capabilitiesLabel, actions, status)
+      layout.append(list, editor)
+      shell.append(header, layout)
+      root.append(style, shell)
+
+      function button(label, action, className = '') {
+        const element = doc.createElement('button')
+        element.type = 'button'
+        element.textContent = label
+        if (className) element.className = className
+        element.addEventListener('click', action)
+        return element
+      }
+
+      function setBusy(value) {
+        state.busy = value
+        for (const element of [newButton, refreshButton, saveButton, enableButton, disableButton, deleteButton, reconcileButton]) {
+          element.disabled = value
+        }
+        nameInput.disabled = value
+        sourceInput.disabled = value
+        capabilitiesInput.disabled = value
+      }
+
+      function setStatus(message, error = false) {
+        status.textContent = message
+        status.dataset.error = error ? 'true' : 'false'
+      }
+
+      async function runAction(action) {
+        if (state.busy) return
+        setBusy(true)
+        setStatus('处理中…')
+        try {
+          await action()
+        } catch (error) {
+          setStatus(error instanceof Error ? error.message : String(error), true)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      function runtimeFor(recordId) {
+        return state.runtime.find(item => item.recordId === recordId)
+      }
+
+      function renderList() {
+        list.replaceChildren()
+        if (state.scripts.length === 0) {
+          const empty = doc.createElement('p')
+          empty.className = 'empty'
+          empty.textContent = '还没有脚本。点击“新建”开始。'
+          list.append(empty)
+          return
+        }
+        for (const script of state.scripts) {
+          const item = doc.createElement('button')
+          item.type = 'button'
+          item.className = 'script'
+          item.setAttribute('aria-current', String(script.recordId === state.selected))
+          const name = doc.createElement('strong')
+          name.textContent = script.name
+          const meta = doc.createElement('small')
+          const runtime = runtimeFor(script.recordId)
+          meta.textContent = `${script.enabled ? '已启用' : '未启用'} · ${runtime?.state ?? 'stopped'} · v${script.recordVersion}`
+          item.append(name, meta)
+          item.addEventListener('click', () => runAction(() => selectScript(script.recordId)))
+          list.append(item)
+        }
+      }
+
+      async function loadScripts() {
+        const result = await ctx.rpc.call('js-extension-points.listScripts')
+        state.scripts = Array.isArray(result?.scripts) ? result.scripts : []
+        state.runtime = Array.isArray(result?.runtime) ? result.runtime : []
+        if (state.selected && !state.scripts.some(script => script.recordId === state.selected)) clearEditor()
+        renderList()
+      }
+
+      async function selectScript(recordId) {
+        const result = await ctx.rpc.call('js-extension-points.getScript', { recordId })
+        state.selected = recordId
+        state.entry = result.script
+        nameInput.value = result.script.name
+        sourceInput.value = result.script.source
+        capabilitiesInput.value = JSON.stringify(result.script.capabilities, null, 2)
+        setStatus(`已加载 ${result.script.name} · v${result.script.recordVersion}\n源码哈希 ${result.script.sourceSha256}`)
+        renderList()
+      }
+
+      function newScript() {
+        state.selected = undefined
+        state.entry = undefined
+        nameInput.value = '未命名脚本'
+        sourceInput.value = defaultSource
+        capabilitiesInput.value = JSON.stringify(defaultCapabilities, null, 2)
+        setStatus('新脚本尚未保存。保存只写入 Record，不会执行。')
+        renderList()
+      }
+
+      function parseCapabilities() {
+        const value = JSON.parse(capabilitiesInput.value)
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('脚本级能力必须是 JSON 对象')
+        return value
+      }
+
+      async function saveScript() {
+        const params = {
+          name: nameInput.value,
+          runtime: 'server',
+          source: sourceInput.value,
+          ...(state.entry ? { recordId: state.entry.recordId, expectedVersion: state.entry.recordVersion } : {}),
+        }
+        const result = await ctx.rpc.call('js-extension-points.saveScript', params)
+        state.entry = result.script
+        state.selected = result.script.recordId
+        await loadScripts()
+        setStatus(`已保存，但尚未执行。\n源码哈希 ${result.script.sourceSha256}\n点击“启用并执行”后才会运行。`)
+      }
+
+      async function enableScript() {
+        if (!state.entry) throw new Error('请先保存或选择一个脚本')
+        if (nameInput.value !== state.entry.name || sourceInput.value !== state.entry.source) {
+          throw new Error('当前编辑内容尚未保存；请先保存，再确认执行')
+        }
+        const capabilities = parseCapabilities()
+        const confirmation = [
+          `启用并执行脚本：${state.entry.name}`,
+          `runtime: server`,
+          `recordVersion: ${state.entry.recordVersion}`,
+          `sourceSha256: ${state.entry.sourceSha256}`,
+          '',
+          '脚本级能力：',
+          JSON.stringify(capabilities, null, 2),
+          '',
+          '该脚本会以可信本地 Node.js 代码运行，并可在授权范围内访问宿主能力。继续吗？',
+        ].join('\n')
+        if (!window.confirm(confirmation)) {
+          setStatus('已取消执行。')
+          return
+        }
+        const result = await ctx.rpc.call('js-extension-points.authorizeScript', {
+          recordId: state.entry.recordId,
+          expectedVersion: state.entry.recordVersion,
+          enabled: true,
+          capabilities,
+        })
+        state.entry = result.script
+        await loadScripts()
+        const runtime = runtimeFor(state.entry.recordId)
+        setStatus(`已提交启用。运行状态：${runtime?.state ?? 'unknown'}${runtime?.error ? `\n${runtime.error}` : ''}`, runtime?.state === 'failed')
+      }
+
+      async function disableScript() {
+        if (!state.entry) throw new Error('请先选择一个脚本')
+        if (!window.confirm(`停用脚本：${state.entry.name}？\n当前运行实例会被释放。`)) return
+        const result = await ctx.rpc.call('js-extension-points.authorizeScript', {
+          recordId: state.entry.recordId,
+          expectedVersion: state.entry.recordVersion,
+          enabled: false,
+          capabilities: state.entry.capabilities,
+        })
+        state.entry = result.script
+        await loadScripts()
+        setStatus('脚本已停用。')
+      }
+
+      async function deleteScript() {
+        if (!state.entry) throw new Error('请先选择一个脚本')
+        if (!window.confirm(`永久删除脚本：${state.entry.name}？\nExtension Record 会被删除。`)) return
+        await ctx.rpc.call('js-extension-points.deleteScript', {
+          recordId: state.entry.recordId,
+          expectedVersion: state.entry.recordVersion,
+        })
+        clearEditor()
+        await loadScripts()
+        setStatus('脚本已删除。')
+      }
+
+      async function reconcileRuntime() {
+        const result = await ctx.rpc.call('js-extension-points.reconcileScripts')
+        state.runtime = Array.isArray(result?.scripts) ? result.scripts : []
+        renderList()
+        setStatus(`运行时已重载。\n${state.runtime.map(item => `${item.recordId}: ${item.state}${item.error ? ` (${item.error})` : ''}`).join('\n') || '没有脚本实例。'}`)
+      }
+
+      function clearEditor() {
+        state.selected = undefined
+        state.entry = undefined
+        nameInput.value = ''
+        sourceInput.value = ''
+        capabilitiesInput.value = JSON.stringify(defaultCapabilities, null, 2)
+      }
+
+      newScript()
+      void runAction(loadScripts)
+
+      return {
+        dispose() {
+          root.replaceChildren()
+        },
+      }
+    },
+  })
+  return registration
+}
