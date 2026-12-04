@@ -4,7 +4,7 @@ Loom Studio 宿主级 Hook API 的首个运行时消费者。
 
 当前状态：Server + Client + Client Worker 垂直切片。
 
-- 脚本源码保存为 Extension Record，类型为 `js-extension-points.script@1`；
+- 脚本源码保存为 Extension Record，类型为 `js-extension-points.script.v1`；
 - 保存源码不会采用新版本；`authorizeScript` 显式启用并采用当前 `sourceSha256`；
 - Server 脚本通过 `activate(api)` 注册 observe/transform/guard/action Hook Handler，或定义 `js-extension-points.user.*` 动态 Hook Contract；
 - 脚本级能力由 Record 中的 `capabilities` 控制；
