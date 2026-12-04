@@ -1,0 +1,50 @@
+{
+  "manifestVersion": 2,
+  "id": "js-extension-points",
+  "version": "0.1.0",
+  "displayName": "JS Extension Points",
+  "description": "宿主级 Hook 管理与可信本地 JavaScript 脚本运行时。脚本源码保存在 Extension Record，保存与启用分离，并通过 Hook 发现面供其他扩展协作。",
+  "author": "Loom Studio",
+  "tags": ["developer-tool", "hooks", "automation"],
+  "engines": {
+    "studio": "^0.1.0"
+  },
+  "modules": [
+    {
+      "id": "server",
+      "runtime": "server",
+      "entry": "./server.js",
+      "capabilities": {
+        "hooks.handle": ["*"],
+        "hooks.define": ["js-extension-points.*"],
+        "hooks.invoke": ["js-extension-points.*"],
+        "history.read": true,
+        "state.read": true,
+        "state.write": true
+      },
+      "contributes": {
+        "rpc": [
+          { "name": "js-extension-points.listScripts" },
+          { "name": "js-extension-points.getScript" },
+          { "name": "js-extension-points.saveScript" },
+          { "name": "js-extension-points.authorizeScript" },
+          { "name": "js-extension-points.deleteScript" },
+          { "name": "js-extension-points.listRuntime" },
+          { "name": "js-extension-points.reconcileScripts" }
+        ],
+        "dynamicHookHandlers": [
+          {
+            "selector": "*",
+            "reason": "用户启用脚本后动态注册宿主或 public Extension Hook Handler"
+          }
+        ],
+        "dynamicHookPoints": [
+          {
+            "selector": "js-extension-points.user.*",
+            "reason": "用户脚本可以定义自己的 public observe Hook Contract"
+          }
+        ]
+      }
+    }
+  ]
+}

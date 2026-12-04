@@ -1,0 +1,208 @@
+import { createHash } from 'node:crypto'
+import {
+  SCRIPT_RECORD_TYPE,
+  SCRIPT_SCOPE,
+  SCRIPT_SOURCE_MAX_BYTES,
+  defaultScriptCapabilities,
+  normalizeScriptCapabilities,
+} from './lib/capabilities.js'
+import { createScriptRuntime, normalizeScriptData, toScriptEntry } from './lib/script-runtime.js'
+
+const SCRIPT_RUNTIMES = new Set(['server', 'client', 'client-worker'])
+const MAX_NAME_LENGTH = 255
+const MAX_DESCRIPTION_LENGTH = 4096
+
+export async function activate(ctx) {
+  const logger = ctx.logger.child('runtime')
+  const runtime = createScriptRuntime(ctx, { logger })
+
+  async function listRecords() {
+    const records = await ctx.storage.records.list({ scope: SCRIPT_SCOPE, recordType: SCRIPT_RECORD_TYPE })
+    return records.map(toScriptEntry)
+  }
+
+  async function getRecord(recordId) {
+    const record = await ctx.storage.records.get(recordId)
+    if (!record || record.recordType !== SCRIPT_RECORD_TYPE) throw new Error(`Script not found: ${recordId}`)
+    return toScriptEntry(record)
+  }
+
+  async function saveScript(params) {
+    const input = readObject(params, 'saveScript params')
+    const name = readString(input.name, 'name', MAX_NAME_LENGTH)
+    const source = readString(input.source, 'source', SCRIPT_SOURCE_MAX_BYTES)
+    const runtimeKind = readRuntime(input.runtime)
+    const description = readOptionalString(input.description, 'description', MAX_DESCRIPTION_LENGTH)
+    const suggestedOrder = readOptionalInteger(input.suggestedOrder, 'suggestedOrder')
+    const sourceSha256 = sha256(source)
+
+    if (input.recordId === undefined) {
+      const data = {
+        schemaVersion: 1,
+        name,
+        ...(description === undefined ? {} : { description }),
+        runtime: runtimeKind,
+        source,
+        sourceSha256,
+        activeSourceSha256: '',
+        enabled: false,
+        capabilities: defaultScriptCapabilities(),
+        ...(suggestedOrder === undefined ? {} : { suggestedOrder }),
+      }
+      const record = await ctx.storage.records.create({ scope: SCRIPT_SCOPE, recordType: SCRIPT_RECORD_TYPE, data })
+      await runtime.reconcile()
+      return { script: publicScript(toScriptEntry(record), true) }
+    }
+
+    const recordId = readString(input.recordId, 'recordId')
+    const expectedVersion = readInteger(input.expectedVersion, 'expectedVersion')
+    const current = await getRecord(recordId)
+    const data = {
+      ...current.data,
+      name,
+      ...(description === undefined ? { description: undefined } : { description }),
+      runtime: runtimeKind,
+      source,
+      sourceSha256,
+      ...(suggestedOrder === undefined ? {} : { suggestedOrder }),
+    }
+    if (description === undefined) delete data.description
+    if (suggestedOrder === undefined) delete data.suggestedOrder
+    const record = await ctx.storage.records.update({
+      recordId,
+      expectedVersion,
+      scope: SCRIPT_SCOPE,
+      recordType: SCRIPT_RECORD_TYPE,
+      data,
+    })
+    await runtime.reconcile()
+    return { script: publicScript(toScriptEntry(record), true) }
+  }
+
+  async function authorizeScript(params) {
+    const input = readObject(params, 'authorizeScript params')
+    const recordId = readString(input.recordId, 'recordId')
+    const expectedVersion = readInteger(input.expectedVersion, 'expectedVersion')
+    if (typeof input.enabled !== 'boolean') throw new Error('enabled must be a boolean')
+    const capabilities = normalizeScriptCapabilities(input.capabilities)
+    const current = await getRecord(recordId)
+    const data = {
+      ...current.data,
+      enabled: input.enabled,
+      capabilities,
+      activeSourceSha256: input.enabled ? current.data.sourceSha256 : current.data.activeSourceSha256,
+    }
+    const record = await ctx.storage.records.update({
+      recordId,
+      expectedVersion,
+      scope: SCRIPT_SCOPE,
+      recordType: SCRIPT_RECORD_TYPE,
+      data,
+    })
+    const runtimeStatus = await runtime.reconcile()
+    return { script: publicScript(toScriptEntry(record), true), runtime: runtimeStatus }
+  }
+
+  async function deleteScript(params) {
+    const input = readObject(params, 'deleteScript params')
+    const recordId = readString(input.recordId, 'recordId')
+    const expectedVersion = readInteger(input.expectedVersion, 'expectedVersion')
+    await ctx.storage.records.delete({ recordId, expectedVersion })
+    const runtimeStatus = await runtime.reconcile()
+    return { deleted: true, recordId, runtime: runtimeStatus }
+  }
+
+  async function listScripts() {
+    const entries = await listRecords()
+    return { scripts: entries.map(entry => publicScript(entry, false)), runtime: runtime.listRuntime() }
+  }
+
+  async function getScript(params) {
+    const input = readObject(params, 'getScript params')
+    const entry = await getRecord(readString(input.recordId, 'recordId'))
+    return { script: publicScript(entry, true) }
+  }
+
+  async function listRuntime() {
+    return { scripts: runtime.listRuntime() }
+  }
+
+  async function reconcileScripts() {
+    return { scripts: await runtime.reconcile() }
+  }
+
+  ctx.rpc.register('js-extension-points.listScripts', listScripts)
+  ctx.rpc.register('js-extension-points.getScript', getScript)
+  ctx.rpc.register('js-extension-points.saveScript', saveScript)
+  ctx.rpc.register('js-extension-points.authorizeScript', authorizeScript)
+  ctx.rpc.register('js-extension-points.deleteScript', deleteScript)
+  ctx.rpc.register('js-extension-points.listRuntime', listRuntime)
+  ctx.rpc.register('js-extension-points.reconcileScripts', reconcileScripts)
+
+  ctx.lifecycle.onDispose(() => runtime.stopAll())
+
+  try {
+    await runtime.reconcile()
+  } catch (error) {
+    ctx.diagnostics.report({
+      severity: 'error',
+      code: 'js-extension-points.runtime.initialize_failed',
+      message: `Server Script runtime initialization failed: ${error instanceof Error ? error.message : String(error)}`,
+      source: 'js-extension-points',
+    })
+  }
+}
+
+function publicScript(entry, includeSource) {
+  const data = normalizeScriptData(entry.data)
+  return {
+    recordId: entry.recordId,
+    recordVersion: entry.version,
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+    name: data.name,
+    ...(data.description === undefined ? {} : { description: data.description }),
+    runtime: data.runtime,
+    ...(includeSource ? { source: data.source } : {}),
+    sourceSha256: data.sourceSha256,
+    activeSourceSha256: data.activeSourceSha256,
+    enabled: data.enabled,
+    capabilities: data.capabilities,
+    ...(data.suggestedOrder === undefined ? {} : { suggestedOrder: data.suggestedOrder }),
+  }
+}
+
+function sha256(value) {
+  return createHash('sha256').update(value, 'utf8').digest('hex')
+}
+
+function readObject(value, label) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(`${label} must be an object`)
+  return value
+}
+
+function readString(value, label, maxLength = Infinity) {
+  if (typeof value !== 'string' || !value.trim() || value.length > maxLength) throw new Error(`${label} must be a non-empty string with at most ${maxLength} characters`)
+  return value
+}
+
+function readOptionalString(value, label, maxLength) {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || value.length > maxLength) throw new Error(`${label} must be a string with at most ${maxLength} characters`)
+  return value
+}
+
+function readRuntime(value) {
+  if (typeof value !== 'string' || !SCRIPT_RUNTIMES.has(value)) throw new Error(`runtime is invalid: ${String(value)}`)
+  return value
+}
+
+function readInteger(value, label) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) throw new Error(`${label} must be a non-negative integer`)
+  return value
+}
+
+function readOptionalInteger(value, label) {
+  if (value === undefined) return undefined
+  return readInteger(value, label)
+}

@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { activate } from '../server.js'
+
+test('saves, authorizes, runs, and refreshes server scripts without auto-running new source', async () => {
+  const harness = createHarness()
+  await activate(harness.ctx)
+
+  const saved = await harness.rpc('js-extension-points.saveScript', {
+    name: 'Observer',
+    runtime: 'server',
+    source: `
+      export async function activate(api) {
+        await api.hooks.register({
+          hookId: 'loom.extension.activated',
+          version: 1,
+          key: 'observer',
+          handler: payload => { api.logger.info('observed', { event: 'test.observed' }) },
+        })
+        return { dispose() {} }
+      }
+    `,
+  })
+  assert.equal(saved.script.enabled, false)
+  assert.equal(saved.script.recordVersion, 1)
+  assert.equal(harness.hookRegistrations.length, 0)
+
+  const enabled = await harness.rpc('js-extension-points.authorizeScript', {
+    recordId: saved.script.recordId,
+    expectedVersion: saved.script.recordVersion,
+    enabled: true,
+    capabilities: {
+      hooks: {
+        handle: ['loom.*'],
+        define: ['js-extension-points.user.*'],
+        invoke: ['js-extension-points.*'],
+      },
+      records: { read: false, write: false },
+      configs: { read: false, write: false },
+      state: { read: false, subscribe: false, write: false },
+      history: { read: false },
+    },
+  })
+  assert.equal(enabled.script.enabled, true)
+  assert.equal(enabled.runtime.find(item => item.recordId === saved.script.recordId)?.state, 'running')
+  assert.equal(harness.hookRegistrations.length, 1)
+  assert.equal(harness.hookRegistrations[0].hookId, 'loom.extension.activated')
+  assert.equal(typeof harness.hookRegistrations[0].handler, 'function')
+
+  const updated = await harness.rpc('js-extension-points.saveScript', {
+    recordId: saved.script.recordId,
+    expectedVersion: enabled.script.recordVersion,
+    name: 'Observer v2',
+    runtime: 'server',
+    source: 'export async function activate() { throw new Error("must not auto-run") }',
+  })
+  assert.equal(updated.script.enabled, true)
+  assert.equal(updated.script.sourceSha256 === updated.script.activeSourceSha256, false)
+  const latestRuntime = (await harness.rpc('js-extension-points.listRuntime', {})).scripts
+  assert.equal(latestRuntime.find(item => item.recordId === saved.script.recordId)?.state, 'refresh_required')
+  assert.equal(harness.hookRegistrations.length, 0)
+  assert.deepEqual(harness.diagnostics, [])
+
+  await harness.dispose()
+})
+
+test('runs a server script with dynamic Hook Contracts', async () => {
+  const harness = createHarness()
+  await activate(harness.ctx)
+  const saved = await harness.rpc('js-extension-points.saveScript', {
+    name: 'Contract Owner',
+    runtime: 'server',
+    source: `
+      export async function activate(api) {
+        const contract = await api.hooks.define({
+          key: 'customHook',
+          version: 1,
+          mode: 'observe',
+          title: 'Custom Hook',
+          stability: 'experimental',
+          visibility: 'public',
+          invocableBy: 'public',
+          inputSchema: { type: 'object' },
+          observationMode: 'sequential',
+        })
+        api.logger.info(contract.contractId, { event: 'test.contract' })
+      }
+    `,
+  })
+  await harness.rpc('js-extension-points.authorizeScript', {
+    recordId: saved.script.recordId,
+    expectedVersion: saved.script.recordVersion,
+    enabled: true,
+    capabilities: {
+      hooks: { handle: [], define: ['js-extension-points.user.*'], invoke: [] },
+      records: { read: false, write: false },
+      configs: { read: false, write: false },
+      state: { read: false, subscribe: false, write: false },
+      history: { read: false },
+    },
+  })
+  assert.equal(harness.contracts.length, 1)
+  assert.match(harness.contracts[0].id, /^js-extension-points\.user\.[A-Za-z0-9._-]+$/)
+  assert.deepEqual(harness.contracts[0].options.runtimeSource.id, saved.script.recordId)
+
+  const denied = await harness.rpc('js-extension-points.saveScript', {
+    name: 'Denied',
+    runtime: 'server',
+    source: 'export async function activate() {}',
+  })
+  await harness.rpc('js-extension-points.authorizeScript', {
+    recordId: denied.script.recordId,
+    expectedVersion: denied.script.recordVersion,
+    enabled: true,
+    capabilities: {
+      hooks: { handle: [], define: [], invoke: [] },
+      records: { read: false, write: false },
+      configs: { read: false, write: false },
+      state: { read: false, subscribe: false, write: false },
+      history: { read: false },
+    },
+  })
+  const runtime = (await harness.rpc('js-extension-points.listRuntime', {})).scripts
+  assert.equal(runtime.find(item => item.recordId === denied.script.recordId)?.state, 'running')
+  await harness.dispose()
+})
+
+test('rejects script access when the per-script capability is not granted', async () => {
+  const harness = createHarness()
+  await activate(harness.ctx)
+  const saved = await harness.rpc('js-extension-points.saveScript', {
+    name: 'Denied History',
+    runtime: 'server',
+    source: `
+      export async function activate(api) {
+        await api.history.project({
+          source: { kind: 'narrative', timelineId: 'timeline-1', branchId: 'branch-1' },
+          phase: 'display',
+        })
+      }
+    `,
+  })
+  await harness.rpc('js-extension-points.authorizeScript', {
+    recordId: saved.script.recordId,
+    expectedVersion: saved.script.recordVersion,
+    enabled: true,
+    capabilities: {
+      hooks: { handle: [], define: [], invoke: [] },
+      records: { read: false, write: false },
+      configs: { read: false, write: false },
+      state: { read: false, subscribe: false, write: false },
+      history: { read: false },
+    },
+  })
+  const runtime = (await harness.rpc('js-extension-points.listRuntime', {})).scripts
+    .find(item => item.recordId === saved.script.recordId)
+  assert.equal(runtime?.state, 'failed')
+  assert.match(runtime?.error ?? '', /history\.read/)
+  assert.equal(harness.diagnostics.length, 1)
+  assert.equal(harness.diagnostics[0].code, 'js-extension-points.script.activation_failed')
+  await harness.dispose()
+})
+
+function createHarness() {
+  const records = new Map()
+  let nextRecord = 1
+  let nextVersion = 1
+  const rpcHandlers = new Map()
+  const hookRegistrations = []
+  const contracts = []
+  const diagnostics = []
+  const disposers = []
+  const lifecycle = new AbortController()
+  const logger = {
+    child: () => logger,
+    log: () => {},
+    debug: () => {},
+    info: () => {},
+    warn: () => {},
+    error: () => {},
+  }
+  const recordsApi = {
+    async list(query = {}) {
+      return [...records.values()].filter(record => (!query.recordType || record.recordType === query.recordType) && record.scope.kind === (query.scope?.kind ?? 'global'))
+    },
+    async get(recordId) { return records.get(recordId) ?? null },
+    async create(input) {
+      const id = `record-${nextRecord++}`
+      const record = { id, version: 1, recordType: input.recordType, scope: input.scope, data: structuredClone(input.data), bindings: input.bindings ?? [], createdAt: now(), updatedAt: now() }
+      records.set(id, record)
+      return structuredClone(record)
+    },
+    async update(input) {
+      const record = records.get(input.recordId)
+      if (!record) throw new Error('record not found')
+      if (record.version !== input.expectedVersion) throw new Error('version conflict')
+      record.version += 1
+      record.data = structuredClone(input.data)
+      record.updatedAt = now()
+      return structuredClone(record)
+    },
+    async delete(input) {
+      const record = records.get(input.recordId)
+      if (!record) throw new Error('record not found')
+      if (record.version !== input.expectedVersion) throw new Error('version conflict')
+      records.delete(input.recordId)
+    },
+  }
+  const ctx = {
+    logger,
+    lifecycle: {
+      signal: lifecycle.signal,
+      onDispose: callback => { disposers.push(callback) },
+    },
+    diagnostics: { report: input => { diagnostics.push(input) } },
+    rpc: { register: (name, handler) => { rpcHandlers.set(name, handler); return { dispose() {} } } },
+    storage: {
+      records: recordsApi,
+      configs: {
+        async list() { return [] }, async get() { return null }, async upsert() { throw new Error('not used') }, async delete() { throw new Error('not used') },
+      },
+    },
+    hooks: {
+      register(input) { hookRegistrations.push(input); return { dispose: async () => { const index = hookRegistrations.indexOf(input); if (index >= 0) hookRegistrations.splice(index, 1) } } },
+      define(input, options) { contracts.push({ ...input, options }); return { dispose: async () => { const index = contracts.findIndex(item => item.id === input.id); if (index >= 0) contracts.splice(index, 1) } } },
+      async invoke(input) { return { status: 'no_handler', invocationId: 'test', runtime: 'server', hookId: input.hookId, hookVersion: input.version, durationMs: 0, handlers: [] } },
+      async list() { return [] },
+    },
+    state: {
+      async read() { throw new Error('not used') },
+      async write() { throw new Error('not used') },
+      subscribe() { throw new Error('not used') },
+    },
+    history: {
+      async project() { throw new Error('not used') },
+      async extract() { throw new Error('not used') },
+    },
+  }
+  return {
+    ctx,
+    hookRegistrations,
+    contracts,
+    diagnostics,
+    rpc: (name, params) => {
+      const handler = rpcHandlers.get(name)
+      if (!handler) throw new Error(`RPC not registered: ${name}`)
+      return handler(params)
+    },
+    async dispose() {
+      lifecycle.abort()
+      for (const dispose of disposers.reverse()) await dispose()
+    },
+  }
+}
+
+function now() {
+  return new Date().toISOString()
+}

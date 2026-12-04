@@ -1,0 +1,14 @@
+{
+  "name": "loomstudio-js-extension-points",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Host Hook management and trusted local JavaScript scripting for Loom Studio.",
+  "scripts": {
+    "check": "node --check server.js && node --check lib/capabilities.js && node --check lib/script-runtime.js && node --test test/*.test.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=24.22.0"
+  }
+}
