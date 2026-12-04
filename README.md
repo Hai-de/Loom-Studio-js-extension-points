@@ -11,7 +11,8 @@ Loom Studio 宿主级 Hook API 的首个运行时消费者。
 - 脚本可访问 Record、Config、State、History 的受权子集；
 - Client 脚本管理面板已接入，可创建、编辑、保存、启用和停用 Server / Client 脚本；
 - Client 用户脚本通过同源 ESM 加载，可使用 Hook、Record 读取、Config、State 订阅、History 和 DOM 容器 API；
-- Client Worker 用户脚本通过独立 Web Worker 运行，可通过 MessagePort 代理注册 Hook、读写受权 Config 和只读 Record/State/History；DOM 与 State 写入不可用。
+- Client Worker 用户脚本通过独立 Web Worker 运行，可通过 MessagePort 代理注册 Hook、读写受权 Config 和只读 Record/State/History；DOM 与 State 写入不可用；
+- Server 脚本支持类型化设置、只写 Secret、Narrative Postprocessor 注册和宿主手动/自动改写入口。
 
 宿主 API 方案见仓库根目录：
 
@@ -24,6 +25,11 @@ Loom Studio 宿主级 Hook API 的首个运行时消费者。
 - `js-extension-points.getScript`
 - `js-extension-points.listActiveScripts`
 - `js-extension-points.listHooks`
+- `js-extension-points.getScriptSettings`
+- `js-extension-points.saveScriptSettings`
+- `js-extension-points.setScriptSecret`
+- `js-extension-points.removeScriptSecret`
+- `js-extension-points.installExampleScript`
 - `js-extension-points.saveScript`
 - `js-extension-points.authorizeScript`
 - `js-extension-points.deleteScript`
@@ -70,6 +76,62 @@ Client：
 - `loom.client.notification.transform`：transform，通知显示前转换；
 - `loom.client.renderer.mounted` / `loom.client.renderer.disposed`：observe；
 - `loom.client.extensionActivated` / `loom.client.extensionDisposed`：observe。
+
+## 脚本设置与 Secret
+
+Script Record 支持声明类型化设置：
+
+- `text`
+- `number`
+- `boolean`
+- `secret`
+
+非 Secret 值保存在插件 Config；Secret 值写入宿主 SecretStore，插件 UI 只显示“已配置/未配置”，不回显明文。
+
+Server 脚本 API：
+
+```js
+const settings = await api.settings.get()
+const value = await api.credentials.use('apiKey', async secret => {
+  return await callRemote(secret)
+})
+```
+
+Secret 使用必须同时满足：
+
+- Script Record 声明该 Secret 设置；
+- 脚本级 `capabilities.credentials.use` 允许该 key；
+- js-extension-points Server 模块具有宿主 `credentials.use` / `credentials.manage` capability。
+
+## Narrative Postprocessor
+
+Server 脚本可以注册宿主 Narrative Postprocessor：
+
+```js
+await api.narrative.registerPostprocessor({
+  id: 'rewrite',
+  label: '修改正文',
+  description: '改写当前叙事正文',
+  orderIndex: 100,
+  async process(input) {
+    return { text: rewritten, diagnostics: [] }
+  },
+})
+```
+
+脚本停止或刷新时，插件会自动释放 Postprocessor。宿主 Narrative UI 会使用注册时的 label/description 展示手动操作，并把自动/手动模式、target、signal 和 progress 回调传入脚本。
+
+## Revnovel 迁移模板
+
+工作台顶部提供“导入 Revnovel 模板”。导入后会创建一个**未启用**的 Server 脚本，包含：
+
+- 原 Revnovel 分段、SSE 解析和合并逻辑；
+- Base URL、Model、AutoApply、Timeout、MaxChars 设置；
+- `apiKey` Secret 设置；
+- Narrative Postprocessor 注册；
+- 自动模式关闭时不调用外部服务。
+
+用户需要设置 API Key、确认设置，并重新点击“启用并执行”后才会运行。
 
 ## Client 脚本
 

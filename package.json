@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Host Hook management and trusted local JavaScript scripting for Loom Studio.",
   "scripts": {
-    "check": "node --check server.js && node --check client.js && node --check lib/capabilities.js && node --check lib/script-runtime.js && node --check lib/client-script-runtime.js && node --check lib/client-worker-entry.js && node --test test/*.test.js",
+    "check": "node --check server.js && node --check client.js && node --check lib/capabilities.js && node --check lib/script-settings.js && node --check lib/script-runtime.js && node --check lib/client-script-runtime.js && node --check lib/client-worker-entry.js && node --check examples/revnovel-narrative-rewriter.js && node --test test/*.test.js",
     "test": "node --test test/*.test.js"
   },
   "engines": {

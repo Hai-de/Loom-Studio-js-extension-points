@@ -1,5 +1,6 @@
 /* global structuredClone */
 import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import {
   SCRIPT_RECORD_TYPE,
   SCRIPT_SCOPE,
@@ -8,10 +9,38 @@ import {
   normalizeScriptCapabilities,
 } from './lib/capabilities.js'
 import { createScriptRuntime, normalizeScriptData, toScriptEntry } from './lib/script-runtime.js'
+import {
+  findSecretSetting,
+  normalizeScriptSettings,
+  readScriptSecretStatuses,
+  readScriptSettingValues,
+  saveScriptSettingValues,
+  scriptSettingCredentialKey,
+} from './lib/script-settings.js'
 
 const SCRIPT_RUNTIMES = new Set(['server', 'client', 'client-worker'])
 const MAX_NAME_LENGTH = 255
 const MAX_DESCRIPTION_LENGTH = 4096
+const EXAMPLE_SCRIPTS = {
+  'revnovel-narrative-rewriter': {
+    name: 'Revnovel 正文润色',
+    description: '通过 Revnovel 原文改写服务处理叙事正文；支持长正文分段、自动改写和消息底部手动操作。',
+    sourceUrl: new URL('./examples/revnovel-narrative-rewriter.js', import.meta.url),
+    settings: [
+      { key: 'apiKey', type: 'secret', label: 'Revnovel API Key', description: '保存在宿主 SecretStore 中，仅由脚本在调用 Revnovel 时借用。', required: true, placeholder: 'sk-rw-...' },
+      { key: 'baseUrl', type: 'text', label: '原文改写 Base URL', description: '默认使用 https://revnovel.org/core/v1；脚本会请求该地址下的 /chat/completions。', default: 'https://revnovel.org/core/v1' },
+      { key: 'model', type: 'text', label: '模型（可选）', description: '留空时不发送 model 字段。', default: '' },
+      { key: 'autoApply', type: 'boolean', label: '自动改写', description: '开启后最终叙事正文会自动经过 Revnovel 改写。', default: false },
+      { key: 'timeoutMs', type: 'number', label: '每段超时毫秒数', default: 180000, min: 30000, max: 300000, step: 1000 },
+      { key: 'maxChars', type: 'number', label: '整篇最大正文长度', default: 30000, min: 1000, max: 200000, step: 1000 },
+    ],
+    capabilities: {
+      settings: { read: true },
+      credentials: { use: ['apiKey'] },
+      narrative: { postprocess: true },
+    },
+  },
+}
 
 export async function activate(ctx) {
   const logger = ctx.logger.child('runtime')
@@ -35,6 +64,7 @@ export async function activate(ctx) {
     const runtimeKind = readRuntime(input.runtime)
     const description = readOptionalString(input.description, 'description', MAX_DESCRIPTION_LENGTH)
     const suggestedOrder = readOptionalInteger(input.suggestedOrder, 'suggestedOrder')
+    const settings = normalizeScriptSettings(input.settings)
     const sourceSha256 = sha256(source)
 
     if (input.recordId === undefined) {
@@ -48,6 +78,7 @@ export async function activate(ctx) {
         activeSourceSha256: '',
         enabled: false,
         capabilities: defaultScriptCapabilities(),
+        settings,
         ...(suggestedOrder === undefined ? {} : { suggestedOrder }),
       }
       const record = await ctx.storage.records.create({ scope: SCRIPT_SCOPE, recordType: SCRIPT_RECORD_TYPE, data })
@@ -65,6 +96,7 @@ export async function activate(ctx) {
       runtime: runtimeKind,
       source,
       sourceSha256,
+      settings: input.settings === undefined ? current.data.settings : settings,
       ...(suggestedOrder === undefined ? {} : { suggestedOrder }),
     }
     if (description === undefined) delete data.description
@@ -124,6 +156,79 @@ export async function activate(ctx) {
     return { script: publicScript(entry, true) }
   }
 
+  async function getScriptSettings(params) {
+    const input = readObject(params, 'getScriptSettings params')
+    const entry = await getRecord(readString(input.recordId, 'recordId'))
+    return {
+      settings: entry.data.settings,
+      values: await readScriptSettingValues(ctx, entry.recordId, entry.data.settings),
+      secrets: await readScriptSecretStatuses(ctx, entry.recordId, entry.data.settings),
+    }
+  }
+
+  async function saveScriptSettings(params) {
+    const input = readObject(params, 'saveScriptSettings params')
+    const entry = await getRecord(readString(input.recordId, 'recordId'))
+    const values = readObject(input.values, 'settings values')
+    return {
+      settings: entry.data.settings,
+      values: await saveScriptSettingValues(ctx, entry.recordId, entry.data.settings, values),
+      secrets: await readScriptSecretStatuses(ctx, entry.recordId, entry.data.settings),
+    }
+  }
+
+  async function setScriptSecret(params) {
+    const input = readObject(params, 'setScriptSecret params')
+    const entry = await getRecord(readString(input.recordId, 'recordId'))
+    const key = readString(input.key, 'secret key')
+    if (!findSecretSetting(entry.data.settings, key)) throw new Error(`Secret setting is not declared: ${key}`)
+    const value = readString(input.value, 'secret value')
+    return {
+      key,
+      status: await ctx.credentials.set({
+        key: scriptSettingCredentialKey(entry.recordId, key),
+        scope: { kind: 'global' },
+      }, value),
+    }
+  }
+
+  async function removeScriptSecret(params) {
+    const input = readObject(params, 'removeScriptSecret params')
+    const entry = await getRecord(readString(input.recordId, 'recordId'))
+    const key = readString(input.key, 'secret key')
+    if (!findSecretSetting(entry.data.settings, key)) throw new Error(`Secret setting is not declared: ${key}`)
+    return {
+      key,
+      status: await ctx.credentials.remove({
+        key: scriptSettingCredentialKey(entry.recordId, key),
+        scope: { kind: 'global' },
+      }),
+    }
+  }
+
+  async function installExampleScript(params) {
+    const input = readObject(params, 'installExampleScript params')
+    const exampleId = readString(input.exampleId, 'exampleId')
+    const example = EXAMPLE_SCRIPTS[exampleId]
+    if (!example) throw new Error(`Unknown example script: ${exampleId}`)
+    const source = await readFile(example.sourceUrl, 'utf8')
+    const data = {
+      schemaVersion: 1,
+      name: example.name,
+      description: example.description,
+      runtime: 'server',
+      source,
+      sourceSha256: sha256(source),
+      activeSourceSha256: '',
+      enabled: false,
+      capabilities: normalizeScriptCapabilities(example.capabilities),
+      settings: normalizeScriptSettings(example.settings),
+    }
+    const record = await ctx.storage.records.create({ scope: SCRIPT_SCOPE, recordType: SCRIPT_RECORD_TYPE, data })
+    await runtime.reconcile()
+    return { script: publicScript(toScriptEntry(record), true) }
+  }
+
   async function listHooks(params) {
     const input = params === undefined || params === null ? {} : readObject(params, 'listHooks params')
     if (input.includeHandlers !== undefined && typeof input.includeHandlers !== 'boolean') throw new Error('includeHandlers must be a boolean')
@@ -158,6 +263,11 @@ export async function activate(ctx) {
 
   ctx.rpc.register('js-extension-points.listScripts', listScripts)
   ctx.rpc.register('js-extension-points.getScript', getScript)
+  ctx.rpc.register('js-extension-points.getScriptSettings', getScriptSettings)
+  ctx.rpc.register('js-extension-points.saveScriptSettings', saveScriptSettings)
+  ctx.rpc.register('js-extension-points.setScriptSecret', setScriptSecret)
+  ctx.rpc.register('js-extension-points.removeScriptSecret', removeScriptSecret)
+  ctx.rpc.register('js-extension-points.installExampleScript', installExampleScript)
   ctx.rpc.register('js-extension-points.listActiveScripts', listActiveScripts)
   ctx.rpc.register('js-extension-points.listHooks', listHooks)
   ctx.rpc.register('js-extension-points.saveScript', saveScript)
@@ -251,6 +361,7 @@ function publicScript(entry, includeSource) {
     activeSourceSha256: data.activeSourceSha256,
     enabled: data.enabled,
     capabilities: data.capabilities,
+    settings: data.settings,
     ...(data.suggestedOrder === undefined ? {} : { suggestedOrder: data.suggestedOrder }),
   }
 }

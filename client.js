@@ -20,6 +20,9 @@ const defaultCapabilities = {
   configs: { read: false, write: false },
   state: { read: false, subscribe: false, write: false },
   history: { read: false },
+  settings: { read: true },
+  credentials: { use: [] },
+  narrative: { postprocess: false },
 }
 
 const defaultSource = `export async function activate(api) {
@@ -51,6 +54,10 @@ export function activate(ctx) {
         runtime: [],
         selected: undefined,
         entry: undefined,
+        settings: [],
+        settingsValues: {},
+        secretStatuses: {},
+        settingControls: new Map(),
         busy: false,
       }
 
@@ -83,6 +90,10 @@ export function activate(ctx) {
         .status { border-radius: var(--loom-radius-control); padding: 8px 10px; background: var(--loom-color-surface-subtle); min-height: 1.4em; white-space: pre-wrap; }
         .status[data-error="true"] { color: var(--loom-color-danger); }
         .empty { color: var(--loom-color-text-muted); padding: 12px 0; }
+        .settings { display: grid; gap: 8px; border: 1px solid var(--loom-color-border); border-radius: var(--loom-radius-control); padding: 10px; }
+        .settings .setting-secret { display: flex; gap: 6px; align-items: center; }
+        .settings .setting-secret input { flex: 1; }
+        .settings .setting-status { font-size: var(--loom-font-size-1); color: var(--loom-color-text-muted); }
         @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } textarea.source { min-height: 220px; } }
       `
 
@@ -99,8 +110,9 @@ export function activate(ctx) {
       const headerActions = doc.createElement('div')
       headerActions.className = 'actions'
       const newButton = button('新建', () => newScript())
+      const exampleButton = button('导入 Revnovel 模板', () => runAction(installRevnovelExample))
       const refreshButton = button('刷新', () => runAction(loadScripts))
-      headerActions.append(newButton, refreshButton)
+      headerActions.append(newButton, exampleButton, refreshButton)
       header.append(heading, headerActions)
 
       const layout = doc.createElement('div')
@@ -141,6 +153,19 @@ export function activate(ctx) {
       capabilitiesInput.spellcheck = false
       capabilitiesLabel.append(capabilitiesInput)
 
+      const settingsSchemaLabel = doc.createElement('label')
+      settingsSchemaLabel.textContent = '脚本设置 Schema（JSON）'
+      const settingsSchemaInput = doc.createElement('textarea')
+      settingsSchemaInput.className = 'capabilities'
+      settingsSchemaInput.spellcheck = false
+      settingsSchemaLabel.append(settingsSchemaInput)
+
+      const settingsValues = doc.createElement('div')
+      settingsValues.className = 'settings'
+      const settingsStatus = doc.createElement('div')
+      settingsStatus.className = 'status'
+      settingsStatus.setAttribute('role', 'status')
+
       const actions = doc.createElement('div')
       actions.className = 'actions'
       const saveButton = button('保存源码', () => runAction(saveScript), 'primary')
@@ -149,7 +174,8 @@ export function activate(ctx) {
       const deleteButton = button('删除', () => runAction(deleteScript), 'danger')
       const reconcileButton = button('重载运行时', () => runAction(reconcileRuntime))
       const hooksButton = button('查看 Hook 注册表', () => runAction(listHooks))
-      actions.append(saveButton, enableButton, disableButton, reconcileButton, hooksButton, deleteButton)
+      const saveSettingsButton = button('保存设置值', () => runAction(saveSettings))
+      actions.append(saveButton, enableButton, disableButton, saveSettingsButton, reconcileButton, hooksButton, deleteButton)
 
       const status = doc.createElement('div')
       status.className = 'status'
@@ -158,7 +184,7 @@ export function activate(ctx) {
       hooksOutput.className = 'hooks'
       hooksOutput.hidden = true
 
-      editor.append(nameLabel, runtimeLabel, sourceLabel, capabilitiesLabel, actions, status, hooksOutput)
+      editor.append(nameLabel, runtimeLabel, sourceLabel, capabilitiesLabel, settingsSchemaLabel, settingsValues, settingsStatus, actions, status, hooksOutput)
       layout.append(list, editor)
       shell.append(header, layout)
       root.append(style, shell)
@@ -174,13 +200,14 @@ export function activate(ctx) {
 
       function setBusy(value) {
         state.busy = value
-        for (const element of [newButton, refreshButton, saveButton, enableButton, disableButton, deleteButton, reconcileButton, hooksButton]) {
+        for (const element of [newButton, exampleButton, refreshButton, saveButton, enableButton, disableButton, saveSettingsButton, deleteButton, reconcileButton, hooksButton]) {
           element.disabled = value
         }
         nameInput.disabled = value
         runtimeInput.disabled = value
         sourceInput.disabled = value
         capabilitiesInput.disabled = value
+        settingsSchemaInput.disabled = value
       }
 
       function setStatus(message, error = false) {
@@ -259,6 +286,8 @@ export function activate(ctx) {
         runtimeInput.value = result.script.runtime
         sourceInput.value = result.script.source
         capabilitiesInput.value = JSON.stringify(result.script.capabilities, null, 2)
+        settingsSchemaInput.value = JSON.stringify(result.script.settings ?? [], null, 2)
+        await loadSettings(recordId)
         setStatus(`已加载 ${result.script.name} · v${result.script.recordVersion}\n源码哈希 ${result.script.sourceSha256}`)
         renderList()
       }
@@ -270,6 +299,11 @@ export function activate(ctx) {
         runtimeInput.value = 'server'
         sourceInput.value = defaultSource
         capabilitiesInput.value = JSON.stringify(defaultCapabilities, null, 2)
+        settingsSchemaInput.value = '[]'
+        state.settings = []
+        state.settingsValues = {}
+        state.secretStatuses = {}
+        renderSettings()
         setStatus('新脚本尚未保存。保存只写入 Record，不会执行。')
         renderList()
       }
@@ -280,16 +314,149 @@ export function activate(ctx) {
         return value
       }
 
+      function parseSettingsSchema() {
+        const value = JSON.parse(settingsSchemaInput.value)
+        if (!Array.isArray(value)) throw new Error('脚本设置 Schema 必须是 JSON 数组')
+        return value
+      }
+
+      async function loadSettings(recordId) {
+        const result = await ctx.rpc.call('js-extension-points.getScriptSettings', { recordId })
+        state.settings = Array.isArray(result?.settings) ? result.settings : []
+        state.settingsValues = result?.values && typeof result.values === 'object' ? result.values : {}
+        state.secretStatuses = result?.secrets && typeof result.secrets === 'object' ? result.secrets : {}
+        renderSettings()
+      }
+
+      function renderSettings() {
+        state.settingControls.clear()
+        settingsValues.replaceChildren()
+        if (!state.settings.length) {
+          const empty = doc.createElement('p')
+          empty.className = 'empty'
+          empty.textContent = '该脚本没有声明设置项。'
+          settingsValues.append(empty)
+          return
+        }
+        for (const setting of state.settings) {
+          const row = doc.createElement('label')
+          row.textContent = setting.label
+          if (setting.description) {
+            const description = doc.createElement('small')
+            description.textContent = setting.description
+            row.append(description)
+          }
+          if (setting.type === 'secret') {
+            const status = state.secretStatuses[setting.key]
+            const secretRow = doc.createElement('div')
+            secretRow.className = 'setting-secret'
+            const input = doc.createElement('input')
+            input.type = 'password'
+            input.placeholder = setting.placeholder ?? (status?.configured ? '已配置，输入新值可替换' : '未配置')
+            const setButton = button('保存密钥', () => runAction(() => setSecret(setting.key, input.value)))
+            const clearButton = button('清除', () => runAction(() => removeSecret(setting.key)))
+            clearButton.disabled = !status?.configured
+            secretRow.append(input, setButton, clearButton)
+            const statusText = doc.createElement('span')
+            statusText.className = 'setting-status'
+            statusText.textContent = status?.configured ? `已配置${status.updatedAt ? ` · ${status.updatedAt}` : ''}` : (status?.error ?? '未配置')
+            row.append(secretRow, statusText)
+            settingsValues.append(row)
+            continue
+          }
+          let input
+          if (setting.type === 'boolean') {
+            input = doc.createElement('input')
+            input.type = 'checkbox'
+            input.checked = state.settingsValues[setting.key] === true || (state.settingsValues[setting.key] === undefined && setting.default === true)
+          } else {
+            input = doc.createElement('input')
+            input.type = setting.type === 'number' ? 'number' : 'text'
+            if (setting.type === 'number') {
+              if (setting.min !== undefined) input.min = String(setting.min)
+              if (setting.max !== undefined) input.max = String(setting.max)
+              if (setting.step !== undefined) input.step = String(setting.step)
+            }
+            if (setting.placeholder) input.placeholder = setting.placeholder
+            const current = state.settingsValues[setting.key] ?? setting.default ?? ''
+            input.value = String(current)
+          }
+          input.dataset.settingKey = setting.key
+          input.dataset.settingType = setting.type
+          state.settingControls.set(setting.key, input)
+          row.append(input)
+          settingsValues.append(row)
+        }
+      }
+
+      async function saveSettings() {
+        if (!state.entry) throw new Error('请先保存脚本，再保存设置值')
+        const values = {}
+        for (const setting of state.settings) {
+          if (setting.type === 'secret') continue
+          const control = state.settingControls.get(setting.key)
+          if (!control) continue
+          if (setting.type === 'boolean') values[setting.key] = control.checked
+          else if (setting.type === 'number') {
+            if (control.value.trim()) values[setting.key] = Number(control.value)
+          } else values[setting.key] = control.value
+        }
+        const result = await ctx.rpc.call('js-extension-points.saveScriptSettings', {
+          recordId: state.entry.recordId,
+          values,
+        })
+        state.settingsValues = result?.values ?? values
+        state.secretStatuses = result?.secrets ?? state.secretStatuses
+        renderSettings()
+        settingsStatus.textContent = '设置值已保存。'
+      }
+
+      async function setSecret(key, value) {
+        if (!state.entry) throw new Error('请先保存脚本')
+        if (!value.trim()) throw new Error('Secret 不能为空')
+        await ctx.rpc.call('js-extension-points.setScriptSecret', {
+          recordId: state.entry.recordId,
+          key,
+          value,
+        })
+        await loadSettings(state.entry.recordId)
+        settingsStatus.textContent = `Secret 已保存：${key}`
+      }
+
+      async function removeSecret(key) {
+        if (!state.entry) throw new Error('请先保存脚本')
+        await ctx.rpc.call('js-extension-points.removeScriptSecret', {
+          recordId: state.entry.recordId,
+          key,
+        })
+        await loadSettings(state.entry.recordId)
+        settingsStatus.textContent = `Secret 已清除：${key}`
+      }
+
+      async function installRevnovelExample() {
+        const result = await ctx.rpc.call('js-extension-points.installExampleScript', {
+          exampleId: 'revnovel-narrative-rewriter',
+        })
+        state.entry = result.script
+        state.selected = result.script.recordId
+        await loadScripts()
+        await selectScript(result.script.recordId)
+        setStatus('已导入 Revnovel 模板，但尚未执行。请设置 API Key 和脚本设置，然后点击“启用并执行”。')
+      }
+
       async function saveScript() {
         const params = {
           name: nameInput.value,
           runtime: runtimeInput.value,
           source: sourceInput.value,
+          settings: parseSettingsSchema(),
           ...(state.entry ? { recordId: state.entry.recordId, expectedVersion: state.entry.recordVersion } : {}),
         }
         const result = await ctx.rpc.call('js-extension-points.saveScript', params)
         state.entry = result.script
         state.selected = result.script.recordId
+        settingsSchemaInput.value = JSON.stringify(result.script.settings ?? [], null, 2)
+        await loadSettings(result.script.recordId)
         await reconcileLocalRuntime()
         await loadScripts()
         setStatus(`已保存，但尚未执行。\nruntime: ${result.script.runtime}\n源码哈希 ${result.script.sourceSha256}\n点击“启用并执行”后才会运行。`)
@@ -389,6 +556,12 @@ export function activate(ctx) {
         runtimeInput.value = 'server'
         sourceInput.value = ''
         capabilitiesInput.value = JSON.stringify(defaultCapabilities, null, 2)
+        settingsSchemaInput.value = '[]'
+        state.settings = []
+        state.settingsValues = {}
+        state.secretStatuses = {}
+        renderSettings()
+        settingsStatus.textContent = ''
       }
 
       newScript()

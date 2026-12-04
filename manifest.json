@@ -30,7 +30,10 @@
         ],
         "history.read": true,
         "state.read": true,
-        "state.write": true
+        "state.write": true,
+        "credentials.use": true,
+        "credentials.manage": true,
+        "narrative.postprocess": true
       },
       "contributes": {
         "rpc": [
@@ -60,6 +63,21 @@
           },
           {
             "name": "js-extension-points.reconcileScripts"
+          },
+          {
+            "name": "js-extension-points.getScriptSettings"
+          },
+          {
+            "name": "js-extension-points.saveScriptSettings"
+          },
+          {
+            "name": "js-extension-points.setScriptSecret"
+          },
+          {
+            "name": "js-extension-points.removeScriptSecret"
+          },
+          {
+            "name": "js-extension-points.installExampleScript"
           }
         ],
         "dynamicHookHandlers": [

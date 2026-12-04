@@ -272,6 +272,199 @@ test('lets server scripts define and handle transform, guard, and action Hooks',
   await harness.dispose()
 })
 
+test('manages typed script settings and write-only secrets', async () => {
+  const harness = createHarness()
+  await activate(harness.ctx)
+  const saved = await harness.rpc('js-extension-points.saveScript', {
+    name: 'Settings Script',
+    runtime: 'server',
+    source: 'export async function activate() {}',
+    settings: [
+      { key: 'endpoint', type: 'text', label: 'Endpoint', default: 'https://example.test' },
+      { key: 'auto', type: 'boolean', label: 'Auto', default: false },
+      { key: 'timeout', type: 'number', label: 'Timeout', default: 1000, min: 100, max: 5000 },
+      { key: 'apiKey', type: 'secret', label: 'API Key', required: true, placeholder: 'sk-...' },
+    ],
+  })
+  let settings = await harness.rpc('js-extension-points.getScriptSettings', { recordId: saved.script.recordId })
+  assert.deepEqual(settings.values, { endpoint: 'https://example.test', auto: false, timeout: 1000 })
+  assert.deepEqual(settings.secrets.apiKey, { configured: false })
+
+  settings = await harness.rpc('js-extension-points.saveScriptSettings', {
+    recordId: saved.script.recordId,
+    values: { endpoint: 'https://changed.test', auto: true, timeout: 2500 },
+  })
+  assert.deepEqual(settings.values, { endpoint: 'https://changed.test', auto: true, timeout: 2500 })
+
+  const set = await harness.rpc('js-extension-points.setScriptSecret', {
+    recordId: saved.script.recordId,
+    key: 'apiKey',
+    value: 'sk-test-secret',
+  })
+  assert.equal(set.status.configured, true)
+  settings = await harness.rpc('js-extension-points.getScriptSettings', { recordId: saved.script.recordId })
+  assert.equal(settings.secrets.apiKey.configured, true)
+
+  await harness.rpc('js-extension-points.removeScriptSecret', { recordId: saved.script.recordId, key: 'apiKey' })
+  settings = await harness.rpc('js-extension-points.getScriptSettings', { recordId: saved.script.recordId })
+  assert.equal(settings.secrets.apiKey.configured, false)
+  await harness.dispose()
+})
+
+test('installs the Revnovel example as a disabled script', async () => {
+  const harness = createHarness()
+  await activate(harness.ctx)
+  const installed = await harness.rpc('js-extension-points.installExampleScript', { exampleId: 'revnovel-narrative-rewriter' })
+  assert.equal(installed.script.enabled, false)
+  assert.equal(installed.script.runtime, 'server')
+  assert.equal(installed.script.settings.length, 6)
+  assert.equal(installed.script.capabilities.narrative.postprocess, true)
+  assert.deepEqual(installed.script.capabilities.credentials.use, ['apiKey'])
+  assert.equal(installed.script.capabilities.settings.read, true)
+  assert.match(installed.script.source, /api\.narrative\.registerPostprocessor/)
+  assert.match(installed.script.source, /api\.credentials\.use\('apiKey'/)
+  await harness.dispose()
+})
+
+test('runs the migrated Revnovel example through script settings, credentials, and narrative processing', async () => {
+  const harness = createHarness()
+  await activate(harness.ctx)
+  const installed = await harness.rpc('js-extension-points.installExampleScript', { exampleId: 'revnovel-narrative-rewriter' })
+  const recordId = installed.script.recordId
+  await harness.rpc('js-extension-points.saveScriptSettings', {
+    recordId,
+    values: {
+      baseUrl: 'https://revnovel.example/core/v1',
+      model: '',
+      autoApply: false,
+      timeoutMs: 30000,
+      maxChars: 30000,
+    },
+  })
+  await harness.rpc('js-extension-points.setScriptSecret', { recordId, key: 'apiKey', value: 'sk-rw-test' })
+  await harness.rpc('js-extension-points.authorizeScript', {
+    recordId,
+    expectedVersion: installed.script.recordVersion,
+    enabled: true,
+    capabilities: installed.script.capabilities,
+  })
+  assert.equal(harness.narrativeProcessors.length, 1)
+  const processor = harness.narrativeProcessors[0]
+  assert.equal(processor.label, '修改正文')
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url, init })
+    return sseResponse([
+      'data: {"choices":[{"delta":{"content":"改写"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"正文"}}]}\n\n',
+      'data: [DONE]\n\n',
+    ])
+  }
+  try {
+    const automaticSkipped = await processor.process({
+      mode: 'automatic',
+      text: '原稿',
+      target: { scope: 'timeline', timelineId: 'timeline-1', branchId: 'branch-1' },
+      signal: new AbortController().signal,
+    })
+    assert.equal(automaticSkipped, undefined)
+    assert.equal(requests.length, 0)
+
+    const manual = await processor.process({
+      mode: 'manual',
+      text: '原稿正文',
+      target: { scope: 'timeline', timelineId: 'timeline-1', branchId: 'branch-1' },
+      nodeId: 'node-1',
+      signal: new AbortController().signal,
+      reportProgress() {},
+    })
+    assert.deepEqual(manual, { text: '改写正文' })
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].url, 'https://revnovel.example/core/v1/chat/completions')
+    assert.equal(requests[0].init.headers.Authorization, 'Bearer sk-rw-test')
+
+    await harness.rpc('js-extension-points.saveScriptSettings', {
+      recordId,
+      values: { autoApply: true },
+    })
+    const automatic = await processor.process({
+      mode: 'automatic',
+      text: '自动原稿',
+      target: { scope: 'timeline', timelineId: 'timeline-1', branchId: 'branch-1' },
+      signal: new AbortController().signal,
+    })
+    assert.equal(automatic.text, '改写正文')
+    assert.equal(requests.length, 2)
+  } finally {
+    globalThis.fetch = originalFetch
+    await harness.dispose()
+  }
+})
+
+test('exposes settings, credentials, and narrative postprocessors to a server script', async () => {
+  const harness = createHarness()
+  await activate(harness.ctx)
+  const saved = await harness.rpc('js-extension-points.saveScript', {
+    name: 'Postprocessor Script',
+    runtime: 'server',
+    source: `
+      export async function activate(api) {
+        globalThis.__settingsProbe = await api.settings.get()
+        globalThis.__credentialProbe = await api.credentials.use('apiKey', async value => value)
+        await api.narrative.registerPostprocessor({
+          id: 'rewrite',
+          label: 'Rewrite',
+          description: 'Rewrite narrative text',
+          orderIndex: 50,
+          async process(input) {
+            return { text: input.text + '!', diagnostics: [{ message: input.mode }] }
+          },
+        })
+      }
+    `,
+    settings: [
+      { key: 'mode', type: 'text', label: 'Mode', default: 'manual' },
+      { key: 'apiKey', type: 'secret', label: 'API Key', required: true },
+    ],
+  })
+  await harness.rpc('js-extension-points.setScriptSecret', {
+    recordId: saved.script.recordId,
+    key: 'apiKey',
+    value: 'secret-value',
+  })
+  await harness.rpc('js-extension-points.authorizeScript', {
+    recordId: saved.script.recordId,
+    expectedVersion: saved.script.recordVersion,
+    enabled: true,
+    capabilities: {
+      hooks: { handle: [], define: [], invoke: [] },
+      records: { read: false, write: false },
+      configs: { read: false, write: false },
+      state: { read: false, subscribe: false, write: false },
+      history: { read: false },
+      settings: { read: true },
+      credentials: { use: ['apiKey'] },
+      narrative: { postprocess: true },
+    },
+  })
+  assert.deepEqual(globalThis.__settingsProbe, { mode: 'manual' })
+  assert.equal(globalThis.__credentialProbe, 'secret-value')
+  assert.equal(harness.narrativeProcessors.length, 1)
+  assert.match(harness.narrativeProcessors[0].id, /^js-extension-points\/user-.*\/rewrite$/)
+  const result = await harness.narrativeProcessors[0].process({
+    mode: 'manual',
+    text: 'hello',
+    target: { scope: 'timeline', timelineId: 'timeline-1', branchId: 'branch-1' },
+    signal: new AbortController().signal,
+  })
+  assert.deepEqual(result, { text: 'hello!', diagnostics: [{ message: 'manual' }] })
+  await harness.dispose()
+  assert.equal(harness.narrativeProcessors.length, 0)
+  delete globalThis.__settingsProbe
+  delete globalThis.__credentialProbe
+})
+
 test('registers Agent Tools and gates script save with user approval', async () => {
   const harness = createHarness()
   await activate(harness.ctx)
@@ -311,6 +504,16 @@ test('registers Agent Tools and gates script save with user approval', async () 
   await harness.dispose()
 })
 
+function sseResponse(chunks) {
+  const encoder = new TextEncoder()
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
+      controller.close()
+    },
+  }), { headers: { 'content-type': 'text/event-stream' } })
+}
+
 function createHarness() {
   const records = new Map()
   let nextRecord = 1
@@ -320,6 +523,9 @@ function createHarness() {
   const diagnostics = []
   const agentTools = []
   const hookListQueries = []
+  const configs = new Map()
+  const credentials = new Map()
+  const narrativeProcessors = []
   const disposers = []
   const lifecycle = new AbortController()
   const logger = {
@@ -374,7 +580,54 @@ function createHarness() {
     storage: {
       records: recordsApi,
       configs: {
-        async list() { return [] }, async get() { return null }, async upsert() { throw new Error('not used') }, async delete() { throw new Error('not used') },
+        async list() { return [...configs.values()].map(entry => structuredClone(entry)) },
+        async get(input) { return configs.get(input.key) ? structuredClone(configs.get(input.key)) : null },
+        async upsert(input) {
+          const existing = configs.get(input.key)
+          if (existing && input.expectedVersion !== undefined && existing.version !== input.expectedVersion) throw new Error('version conflict')
+          const entry = {
+            id: `config-${input.key}`,
+            packageId: 'js-extension-points',
+            scope: input.scope,
+            key: input.key,
+            value: structuredClone(input.value),
+            version: existing ? existing.version + 1 : 1,
+            createdAt: existing?.createdAt ?? now(),
+            updatedAt: now(),
+          }
+          configs.set(input.key, entry)
+          return structuredClone(entry)
+        },
+        async delete(input) {
+          const existing = configs.get(input.key)
+          if (existing && input.expectedVersion !== undefined && existing.version !== input.expectedVersion) throw new Error('version conflict')
+          configs.delete(input.key)
+        },
+      },
+    },
+    credentials: {
+      async status(input) {
+        const entry = credentials.get(input.key)
+        return entry ? { configured: true, updatedAt: entry.updatedAt } : { configured: false }
+      },
+      async set(input, value) {
+        credentials.set(input.key, { value, updatedAt: now() })
+        return { configured: true, updatedAt: credentials.get(input.key).updatedAt }
+      },
+      async remove(input) {
+        credentials.delete(input.key)
+        return { configured: false }
+      },
+      async use(input, operation) {
+        const entry = credentials.get(input.key)
+        if (!entry) throw new Error('credential missing')
+        return await operation(entry.value)
+      },
+    },
+    narrative: {
+      registerPostprocessor(processor) {
+        narrativeProcessors.push(processor)
+        return { dispose: async () => { const index = narrativeProcessors.indexOf(processor); if (index >= 0) narrativeProcessors.splice(index, 1) } }
       },
     },
     hooks: {
@@ -406,6 +659,9 @@ function createHarness() {
     diagnostics,
     agentTools,
     hookListQueries,
+    configs,
+    credentials,
+    narrativeProcessors,
     rpc: (name, params) => {
       const handler = rpcHandlers.get(name)
       if (!handler) throw new Error(`RPC not registered: ${name}`)
