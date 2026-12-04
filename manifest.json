@@ -41,6 +41,9 @@
             "name": "js-extension-points.getScript"
           },
           {
+            "name": "js-extension-points.listActiveScripts"
+          },
+          {
             "name": "js-extension-points.saveScript"
           },
           {
@@ -95,6 +98,29 @@
             "adapter": "shadow",
             "fallback": "hidden"
           }
+        ],
+        "dynamicHookHandlers": [
+          {
+            "selector": "*",
+            "reason": "用户启用的 Client 脚本可动态注册 public Hook Handler"
+          }
+        ],
+        "dynamicHookPoints": [
+          {
+            "selector": "js-extension-points.user.*",
+            "reason": "用户 Client 脚本可定义自己的 public observe Hook Contract"
+          }
+        ]
+      },
+      "capabilities": {
+        "hooks.handle": [
+          "*"
+        ],
+        "hooks.define": [
+          "js-extension-points.*"
+        ],
+        "hooks.invoke": [
+          "js-extension-points.*"
         ]
       }
     }

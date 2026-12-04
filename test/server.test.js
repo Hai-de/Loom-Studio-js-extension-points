@@ -162,6 +162,38 @@ test('rejects script access when the per-script capability is not granted', asyn
   await harness.dispose()
 })
 
+test('exposes only enabled adopted client sources to the client runtime', async () => {
+  const harness = createHarness()
+  await activate(harness.ctx)
+  const saved = await harness.rpc('js-extension-points.saveScript', {
+    name: 'Client Script',
+    runtime: 'client',
+    source: 'export async function activate() {}',
+  })
+  let active = await harness.rpc('js-extension-points.listActiveScripts', {})
+  assert.deepEqual(active.scripts, [])
+
+  await harness.rpc('js-extension-points.authorizeScript', {
+    recordId: saved.script.recordId,
+    expectedVersion: saved.script.recordVersion,
+    enabled: true,
+    capabilities: {
+      hooks: { handle: [], define: [], invoke: [] },
+      records: { read: false, write: false },
+      configs: { read: false, write: false },
+      state: { read: false, subscribe: false, write: false },
+      history: { read: false },
+    },
+  })
+  active = await harness.rpc('js-extension-points.listActiveScripts', {})
+  assert.equal(active.scripts.length, 1)
+  assert.equal(active.scripts[0].runtime, 'client')
+  assert.equal(active.scripts[0].source, 'export async function activate() {}')
+  const runtime = (await harness.rpc('js-extension-points.listRuntime', {})).scripts
+  assert.equal(runtime.find(item => item.recordId === saved.script.recordId)?.state, 'unsupported_runtime')
+  await harness.dispose()
+})
+
 test('registers Agent Tools and gates script save with user approval', async () => {
   const harness = createHarness()
   await activate(harness.ctx)

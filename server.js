@@ -124,6 +124,18 @@ export async function activate(ctx) {
     return { script: publicScript(entry, true) }
   }
 
+  async function listActiveScripts() {
+    const entries = await listRecords()
+    return {
+      scripts: entries
+        .filter(entry => entry.data.runtime !== 'server'
+          && entry.data.enabled
+          && entry.data.activeSourceSha256 === entry.data.sourceSha256
+          && entry.data.source.trim())
+        .map(entry => publicScript(entry, true)),
+    }
+  }
+
   async function listRuntime() {
     return { scripts: runtime.listRuntime() }
   }
@@ -134,6 +146,7 @@ export async function activate(ctx) {
 
   ctx.rpc.register('js-extension-points.listScripts', listScripts)
   ctx.rpc.register('js-extension-points.getScript', getScript)
+  ctx.rpc.register('js-extension-points.listActiveScripts', listActiveScripts)
   ctx.rpc.register('js-extension-points.saveScript', saveScript)
   ctx.rpc.register('js-extension-points.authorizeScript', authorizeScript)
   ctx.rpc.register('js-extension-points.deleteScript', deleteScript)
@@ -143,6 +156,14 @@ export async function activate(ctx) {
   ctx.agentTools.register('js-extension-points/list_scripts', async () => {
     const result = await listScripts()
     return { ok: true, scripts: result.scripts, runtime: result.runtime }
+  }, {
+    approve: async context => await context.requestUserApproval({
+      title: '读取 JS 扩展脚本列表',
+      message: '该只读工具会读取脚本名称、启用状态、源码哈希和运行状态。',
+      severity: 'info',
+      allowLabel: '允许读取',
+      denyLabel: '取消',
+    }),
   })
 
   ctx.agentTools.register('js-extension-points/save_script', async input => {

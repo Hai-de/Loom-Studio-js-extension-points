@@ -1,4 +1,6 @@
 /* global document, window */
+import { createClientScriptRuntime } from './lib/client-script-runtime.js'
+
 const rendererDefinition = {
   id: 'scripts',
   name: 'JS Extension Points',
@@ -40,6 +42,7 @@ const defaultSource = `export async function activate(api) {
 `
 
 export function activate(ctx) {
+  const scriptRuntime = createClientScriptRuntime(ctx)
   const registration = ctx.renderers.register(rendererDefinition, {
     mount(root) {
       const doc = root.ownerDocument ?? document
@@ -68,7 +71,7 @@ export function activate(ctx) {
         .script strong, .script small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .editor { display: grid; gap: 10px; min-width: 0; }
         label { display: grid; gap: 4px; font-size: var(--loom-font-size-1); }
-        input, textarea { box-sizing: border-box; width: 100%; border: 1px solid var(--loom-color-border); border-radius: var(--loom-radius-control); background: var(--loom-color-surface-inset); color: inherit; padding: 7px 9px; font: inherit; }
+        input, textarea, select { box-sizing: border-box; width: 100%; border: 1px solid var(--loom-color-border); border-radius: var(--loom-radius-control); background: var(--loom-color-surface-inset); color: inherit; padding: 7px 9px; font: inherit; }
         textarea { resize: vertical; }
         textarea.source { min-height: 300px; font-family: var(--loom-font-family-mono); font-size: 12px; line-height: 1.45; tab-size: 2; }
         textarea.capabilities { min-height: 150px; font-family: var(--loom-font-family-mono); font-size: 11px; line-height: 1.4; }
@@ -90,7 +93,7 @@ export function activate(ctx) {
       const title = doc.createElement('h2')
       title.textContent = 'JS Extension Points'
       const subtitle = doc.createElement('small')
-      subtitle.textContent = '可信本地 Server 脚本。保存不会执行；启用前必须确认源码哈希与能力。'
+      subtitle.textContent = '可信本地 Server / Client 脚本。保存不会执行；启用前必须确认源码哈希与能力。'
       heading.append(title, subtitle)
       const headerActions = doc.createElement('div')
       headerActions.className = 'actions'
@@ -111,6 +114,17 @@ export function activate(ctx) {
       const nameInput = doc.createElement('input')
       nameInput.placeholder = '脚本名称'
       nameLabel.append(nameInput)
+
+      const runtimeLabel = doc.createElement('label')
+      runtimeLabel.textContent = '运行环境'
+      const runtimeInput = doc.createElement('select')
+      for (const [value, label] of [['server', 'Server（Node.js）'], ['client', 'Client（同源浏览器）'], ['client-worker', 'Client Worker（尚未启用）']]) {
+        const option = doc.createElement('option')
+        option.value = value
+        option.textContent = label
+        runtimeInput.append(option)
+      }
+      runtimeLabel.append(runtimeInput)
 
       const sourceLabel = doc.createElement('label')
       sourceLabel.textContent = 'JavaScript 源码'
@@ -139,7 +153,7 @@ export function activate(ctx) {
       status.className = 'status'
       status.setAttribute('role', 'status')
 
-      editor.append(nameLabel, sourceLabel, capabilitiesLabel, actions, status)
+      editor.append(nameLabel, runtimeLabel, sourceLabel, capabilitiesLabel, actions, status)
       layout.append(list, editor)
       shell.append(header, layout)
       root.append(style, shell)
@@ -159,6 +173,7 @@ export function activate(ctx) {
           element.disabled = value
         }
         nameInput.disabled = value
+        runtimeInput.disabled = value
         sourceInput.disabled = value
         capabilitiesInput.disabled = value
       }
@@ -182,7 +197,20 @@ export function activate(ctx) {
       }
 
       function runtimeFor(recordId) {
-        return state.runtime.find(item => item.recordId === recordId)
+        return scriptRuntime.listRuntime().find(item => item.recordId === recordId)
+          ?? state.runtime.find(item => item.recordId === recordId)
+      }
+
+      async function reconcileLocalRuntime() {
+        try {
+          return await scriptRuntime.reconcile()
+        } catch (error) {
+          ctx.logger.warn('Client script runtime reconciliation failed', {
+            event: 'script.runtime_reconcile_failed',
+            data: { message: error instanceof Error ? error.message : String(error) },
+          })
+          return scriptRuntime.listRuntime()
+        }
       }
 
       function renderList() {
@@ -223,6 +251,7 @@ export function activate(ctx) {
         state.selected = recordId
         state.entry = result.script
         nameInput.value = result.script.name
+        runtimeInput.value = result.script.runtime
         sourceInput.value = result.script.source
         capabilitiesInput.value = JSON.stringify(result.script.capabilities, null, 2)
         setStatus(`已加载 ${result.script.name} · v${result.script.recordVersion}\n源码哈希 ${result.script.sourceSha256}`)
@@ -233,6 +262,7 @@ export function activate(ctx) {
         state.selected = undefined
         state.entry = undefined
         nameInput.value = '未命名脚本'
+        runtimeInput.value = 'server'
         sourceInput.value = defaultSource
         capabilitiesInput.value = JSON.stringify(defaultCapabilities, null, 2)
         setStatus('新脚本尚未保存。保存只写入 Record，不会执行。')
@@ -248,33 +278,36 @@ export function activate(ctx) {
       async function saveScript() {
         const params = {
           name: nameInput.value,
-          runtime: 'server',
+          runtime: runtimeInput.value,
           source: sourceInput.value,
           ...(state.entry ? { recordId: state.entry.recordId, expectedVersion: state.entry.recordVersion } : {}),
         }
         const result = await ctx.rpc.call('js-extension-points.saveScript', params)
         state.entry = result.script
         state.selected = result.script.recordId
+        await reconcileLocalRuntime()
         await loadScripts()
-        setStatus(`已保存，但尚未执行。\n源码哈希 ${result.script.sourceSha256}\n点击“启用并执行”后才会运行。`)
+        setStatus(`已保存，但尚未执行。\nruntime: ${result.script.runtime}\n源码哈希 ${result.script.sourceSha256}\n点击“启用并执行”后才会运行。`)
       }
 
       async function enableScript() {
         if (!state.entry) throw new Error('请先保存或选择一个脚本')
-        if (nameInput.value !== state.entry.name || sourceInput.value !== state.entry.source) {
+        if (nameInput.value !== state.entry.name || runtimeInput.value !== state.entry.runtime || sourceInput.value !== state.entry.source) {
           throw new Error('当前编辑内容尚未保存；请先保存，再确认执行')
         }
         const capabilities = parseCapabilities()
         const confirmation = [
           `启用并执行脚本：${state.entry.name}`,
-          `runtime: server`,
+          `runtime: ${state.entry.runtime}`,
           `recordVersion: ${state.entry.recordVersion}`,
           `sourceSha256: ${state.entry.sourceSha256}`,
           '',
           '脚本级能力：',
           JSON.stringify(capabilities, null, 2),
           '',
-          '该脚本会以可信本地 Node.js 代码运行，并可在授权范围内访问宿主能力。继续吗？',
+          state.entry.runtime === 'server'
+            ? '该脚本会以可信本地 Node.js 代码运行，并可在授权范围内访问宿主能力。继续吗？'
+            : '该脚本会以同源浏览器代码运行，可访问当前页面 DOM；它没有独立安全沙箱。继续吗？',
         ].join('\n')
         if (!window.confirm(confirmation)) {
           setStatus('已取消执行。')
@@ -287,6 +320,7 @@ export function activate(ctx) {
           capabilities,
         })
         state.entry = result.script
+        await reconcileLocalRuntime()
         await loadScripts()
         const runtime = runtimeFor(state.entry.recordId)
         setStatus(`已提交启用。运行状态：${runtime?.state ?? 'unknown'}${runtime?.error ? `\n${runtime.error}` : ''}`, runtime?.state === 'failed')
@@ -302,6 +336,7 @@ export function activate(ctx) {
           capabilities: state.entry.capabilities,
         })
         state.entry = result.script
+        await reconcileLocalRuntime()
         await loadScripts()
         setStatus('脚本已停用。')
       }
@@ -314,6 +349,7 @@ export function activate(ctx) {
           expectedVersion: state.entry.recordVersion,
         })
         clearEditor()
+        await reconcileLocalRuntime()
         await loadScripts()
         setStatus('脚本已删除。')
       }
@@ -321,14 +357,17 @@ export function activate(ctx) {
       async function reconcileRuntime() {
         const result = await ctx.rpc.call('js-extension-points.reconcileScripts')
         state.runtime = Array.isArray(result?.scripts) ? result.scripts : []
+        const local = await reconcileLocalRuntime()
         renderList()
-        setStatus(`运行时已重载。\n${state.runtime.map(item => `${item.recordId}: ${item.state}${item.error ? ` (${item.error})` : ''}`).join('\n') || '没有脚本实例。'}`)
+        const statuses = [...state.runtime, ...local.filter(item => !state.runtime.some(server => server.recordId === item.recordId))]
+        setStatus(`运行时已重载。\n${statuses.map(item => `${item.recordId}: ${item.state}${item.error ? ` (${item.error})` : ''}`).join('\n') || '没有脚本实例。'}`)
       }
 
       function clearEditor() {
         state.selected = undefined
         state.entry = undefined
         nameInput.value = ''
+        runtimeInput.value = 'server'
         sourceInput.value = ''
         capabilitiesInput.value = JSON.stringify(defaultCapabilities, null, 2)
       }
@@ -343,5 +382,16 @@ export function activate(ctx) {
       }
     },
   })
-  return registration
+  void scriptRuntime.reconcile().catch(error => {
+    ctx.logger.error('Client script runtime initialization failed', {
+      event: 'script.runtime_initialize_failed',
+      data: { message: error instanceof Error ? error.message : String(error) },
+    })
+  })
+  return {
+    async dispose() {
+      await scriptRuntime.stopAll()
+      await registration.dispose()
+    },
+  }
 }
