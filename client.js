@@ -215,16 +215,36 @@ export function activate(ctx) {
         status.dataset.error = error ? 'true' : 'false'
       }
 
+      function withTimeout(promise, timeoutMs = 20_000) {
+        let timer
+        return Promise.race([
+          promise,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('JS Extension Points 请求超时，请检查 Server 模块和扩展日志')), timeoutMs)
+          }),
+        ]).finally(() => {
+          if (timer !== undefined) clearTimeout(timer)
+        })
+      }
+
       async function runAction(action) {
         if (state.busy) return
         setBusy(true)
         setStatus('处理中…')
         try {
-          await action()
+          await withTimeout(Promise.resolve().then(action))
         } catch (error) {
           setStatus(error instanceof Error ? error.message : String(error), true)
         } finally {
           setBusy(false)
+        }
+      }
+
+      async function loadInitial() {
+        try {
+          await withTimeout(loadScripts())
+        } catch (error) {
+          setStatus(error instanceof Error ? error.message : String(error), true)
         }
       }
 
@@ -565,7 +585,7 @@ export function activate(ctx) {
       }
 
       newScript()
-      void runAction(loadScripts)
+      void loadInitial()
 
       return {
         dispose() {
