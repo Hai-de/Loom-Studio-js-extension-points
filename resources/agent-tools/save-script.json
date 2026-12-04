@@ -6,15 +6,50 @@
     "schema": {
       "type": "object",
       "properties": {
-        "recordId": { "type": "string", "description": "更新已有脚本时传；创建新脚本时省略。" },
-        "expectedVersion": { "type": "integer", "description": "更新已有脚本时必填，使用最近读取的 recordVersion。" },
-        "name": { "type": "string", "description": "脚本名称。" },
-        "description": { "type": "string", "description": "可选说明。" },
-        "runtime": { "type": "string", "enum": ["server"], "description": "当前 Agent Tool 只允许保存 server 脚本。" },
-        "source": { "type": "string", "description": "完整 JavaScript 源码，必须导出 activate(api)。" },
-        "suggestedOrder": { "type": "integer", "description": "可选排序值。" }
+        "recordId": {
+          "type": "string",
+          "description": "更新已有脚本时传；创建新脚本时省略。"
+        },
+        "expectedVersion": {
+          "type": "integer",
+          "description": "更新已有脚本时必填，使用最近读取的 recordVersion。"
+        },
+        "name": {
+          "type": "string",
+          "description": "脚本名称。"
+        },
+        "description": {
+          "type": "string",
+          "description": "可选说明。"
+        },
+        "runtime": {
+          "type": "string",
+          "enum": [
+            "server"
+          ],
+          "description": "当前 Agent Tool 只允许保存 server 脚本。"
+        },
+        "source": {
+          "type": "string",
+          "description": "完整 JavaScript 源码，必须导出 activate(api)。"
+        },
+        "suggestedOrder": {
+          "type": "integer",
+          "description": "可选排序值。"
+        },
+        "settings": {
+          "type": "array",
+          "description": "可选脚本设置 Schema；元素支持 text/number/boolean/secret。Secret 值必须由用户在设置面板填写。",
+          "items": {
+            "type": "object"
+          }
+        }
       },
-      "required": ["name", "runtime", "source"],
+      "required": [
+        "name",
+        "runtime",
+        "source"
+      ],
       "additionalProperties": false
     }
   },
