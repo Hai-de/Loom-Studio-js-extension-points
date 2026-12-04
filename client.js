@@ -184,7 +184,7 @@ export function activate(ctx) {
       hooksOutput.className = 'hooks'
       hooksOutput.hidden = true
 
-      editor.append(nameLabel, runtimeLabel, sourceLabel, capabilitiesLabel, settingsSchemaLabel, settingsValues, settingsStatus, actions, status, hooksOutput)
+      editor.append(nameLabel, runtimeLabel, sourceLabel, capabilitiesLabel, settingsSchemaLabel, settingsValues, settingsStatus, status, actions, hooksOutput)
       layout.append(list, editor)
       shell.append(header, layout)
       root.append(style, shell)
@@ -198,16 +198,28 @@ export function activate(ctx) {
         return element
       }
 
+      function updateControls() {
+        const busy = state.busy
+        newButton.disabled = busy
+        exampleButton.disabled = busy
+        refreshButton.disabled = busy
+        saveButton.disabled = busy
+        enableButton.disabled = busy || !state.entry
+        disableButton.disabled = busy || !state.entry
+        saveSettingsButton.disabled = busy || !state.entry || state.settings.length === 0
+        deleteButton.disabled = busy || !state.entry
+        reconcileButton.disabled = busy
+        hooksButton.disabled = busy
+        nameInput.disabled = busy
+        runtimeInput.disabled = busy
+        sourceInput.disabled = busy
+        capabilitiesInput.disabled = busy
+        settingsSchemaInput.disabled = busy
+      }
+
       function setBusy(value) {
         state.busy = value
-        for (const element of [newButton, exampleButton, refreshButton, saveButton, enableButton, disableButton, saveSettingsButton, deleteButton, reconcileButton, hooksButton]) {
-          element.disabled = value
-        }
-        nameInput.disabled = value
-        runtimeInput.disabled = value
-        sourceInput.disabled = value
-        capabilitiesInput.disabled = value
-        settingsSchemaInput.disabled = value
+        updateControls()
       }
 
       function setStatus(message, error = false) {
@@ -309,6 +321,7 @@ export function activate(ctx) {
         settingsSchemaInput.value = JSON.stringify(result.script.settings ?? [], null, 2)
         await loadSettings(recordId)
         setStatus(`已加载 ${result.script.name} · v${result.script.recordVersion}\n源码哈希 ${result.script.sourceSha256}`)
+        updateControls()
         renderList()
       }
 
@@ -324,6 +337,7 @@ export function activate(ctx) {
         state.settingsValues = {}
         state.secretStatuses = {}
         renderSettings()
+        updateControls()
         setStatus('新脚本尚未保存。保存只写入 Record，不会执行。')
         renderList()
       }
@@ -346,6 +360,7 @@ export function activate(ctx) {
         state.settingsValues = result?.values && typeof result.values === 'object' ? result.values : {}
         state.secretStatuses = result?.secrets && typeof result.secrets === 'object' ? result.secrets : {}
         renderSettings()
+        updateControls()
       }
 
       function renderSettings() {
@@ -581,6 +596,7 @@ export function activate(ctx) {
         state.settingsValues = {}
         state.secretStatuses = {}
         renderSettings()
+        updateControls()
         settingsStatus.textContent = ''
       }
 
