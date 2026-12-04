@@ -204,6 +204,74 @@ test('lists visible server Hook contracts with handler metadata', async () => {
   await harness.dispose()
 })
 
+test('lets server scripts define and handle transform, guard, and action Hooks', async () => {
+  const harness = createHarness()
+  await activate(harness.ctx)
+  const saved = await harness.rpc('js-extension-points.saveScript', {
+    name: 'Mode Script',
+    runtime: 'server',
+    source: `
+      export async function activate(api) {
+        const transform = await api.hooks.define({
+          key: 'transformHook', version: 1, mode: 'transform', title: 'Transform',
+          stability: 'experimental', visibility: 'public', invocableBy: 'public',
+          inputSchema: { type: 'object' }, resultSchema: { type: 'object' }, errorPolicy: 'fail-closed',
+        })
+        await api.hooks.register({
+          hookId: transform.contractId, version: 1, key: 'transform',
+          handler: payload => ({ value: payload.value + 1 }),
+        })
+
+        const guard = await api.hooks.define({
+          key: 'guardHook', version: 1, mode: 'guard', title: 'Guard',
+          stability: 'experimental', visibility: 'public', invocableBy: 'public',
+          inputSchema: { type: 'object' }, errorPolicy: 'fail-closed',
+        })
+        await api.hooks.register({
+          hookId: guard.contractId, version: 1, key: 'guard',
+          handler: () => ({ decision: 'deny', reason: 'script policy' }),
+        })
+
+        const action = await api.hooks.define({
+          key: 'actionHook', version: 1, mode: 'action', title: 'Action',
+          stability: 'experimental', visibility: 'public', invocableBy: 'public',
+          inputSchema: { type: 'object' }, resultSchema: { type: 'object' },
+          errorPolicy: 'fail-closed', maxHandlers: 1,
+        })
+        await api.hooks.register({
+          hookId: action.contractId, version: 1, key: 'action',
+          handler: () => ({ ok: true }),
+        })
+      }
+    `,
+  })
+  await harness.rpc('js-extension-points.authorizeScript', {
+    recordId: saved.script.recordId,
+    expectedVersion: saved.script.recordVersion,
+    enabled: true,
+    capabilities: {
+      hooks: {
+        handle: ['js-extension-points.*'],
+        define: ['js-extension-points.user.*'],
+        invoke: [],
+      },
+      records: { read: false, write: false },
+      configs: { read: false, write: false },
+      state: { read: false, subscribe: false, write: false },
+      history: { read: false },
+    },
+  })
+  assert.deepEqual(harness.contracts.map(contract => contract.mode), ['transform', 'guard', 'action'])
+  assert.equal(harness.hookRegistrations.length, 3)
+  const transform = harness.hookRegistrations.find(registration => registration.key.endsWith('-transform'))
+  const guard = harness.hookRegistrations.find(registration => registration.key.endsWith('-guard'))
+  const action = harness.hookRegistrations.find(registration => registration.key.endsWith('-action'))
+  assert.deepEqual(await transform.handler({ value: 1 }, {}), { value: 2 })
+  assert.deepEqual(await guard.handler({}, {}), { decision: 'deny', reason: 'script policy' })
+  assert.deepEqual(await action.handler({}, {}), { ok: true })
+  await harness.dispose()
+})
+
 test('registers Agent Tools and gates script save with user approval', async () => {
   const harness = createHarness()
   await activate(harness.ctx)

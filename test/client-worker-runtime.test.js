@@ -39,8 +39,17 @@ test('runs a client-worker script through the Web Worker message bridge', async 
           await api.configs.list({ scope: { kind: 'global' } })
         },
       })
+      await api.hooks.register({
+        hookId: 'example.worker.transform',
+        version: 1,
+        key: 'workerTransform',
+        handler(payload, context) {
+          if (context.mode !== 'transform') throw new Error('worker did not receive transform mode')
+          return { value: payload.value + 1 }
+        },
+      })
     }
-  `, { handle: ['loom.*'], define: ['js-extension-points.user.*'] }))
+  `, { handle: ['loom.*', 'example.worker.*'], define: ['js-extension-points.user.*'] }))
   const runtime = createClientScriptRuntime(harness.ctx, {
     createWorker: () => new NodeWorkerAdapter(new URL('../lib/client-worker-entry.js', import.meta.url)),
   })
@@ -49,10 +58,19 @@ test('runs a client-worker script through the Web Worker message bridge', async 
     assert.equal(statuses.find(item => item.recordId === 'script-worker')?.state, 'running')
     assert.equal(harness.contracts.length, 1)
     assert.match(harness.contracts[0].id, /^js-extension-points\.user\.[A-Za-z0-9._-]+$/)
-    assert.equal(harness.hookRegistrations.length, 1)
-    assert.equal(harness.hookRegistrations[0].hookId, 'loom.client.command.invoked')
-    const result = await harness.hookRegistrations[0].handler({ value: 4 }, {})
+    assert.equal(harness.hookRegistrations.length, 2)
+    const observer = harness.hookRegistrations.find(registration => registration.hookId === 'loom.client.command.invoked')
+    const transform = harness.hookRegistrations.find(registration => registration.hookId === 'example.worker.transform')
+    assert.ok(observer)
+    assert.ok(transform)
+    const result = await observer.handler({ value: 4 }, {})
     assert.equal(result, undefined)
+    assert.deepEqual(await transform.handler({ value: 4 }, {
+      mode: 'transform',
+      invocationId: 'worker-invocation',
+      caller: { kind: 'host', runtime: 'client', source: 'test' },
+      handler: { packageId: 'example', moduleId: 'worker', instanceId: 'instance', runtime: 'client-worker', key: 'workerTransform' },
+    }), { value: 5 })
     assert.deepEqual(harness.configListCalls, [{ scope: { kind: 'global' } }])
     await new Promise(resolve => setTimeout(resolve, 30))
     assert.equal(harness.logs.some(entry => entry.event === 'test.worker_handler'), true)

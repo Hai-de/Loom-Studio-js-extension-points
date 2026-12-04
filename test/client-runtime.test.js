@@ -81,22 +81,31 @@ test('runs client dynamic Hook Contracts with the generated user namespace', asy
       const contract = await api.hooks.define({
         key: 'clientContract',
         version: 1,
-        mode: 'observe',
+        mode: 'transform',
         title: 'Client Contract',
         stability: 'experimental',
         visibility: 'public',
         invocableBy: 'public',
         inputSchema: { type: 'object' },
-        observationMode: 'sequential',
+        resultSchema: { type: 'object' },
+        errorPolicy: 'fail-closed',
       })
-      globalThis.__clientContractId = contract.contractId
+      await api.hooks.register({
+        hookId: contract.contractId,
+        version: 1,
+        key: 'clientTransform',
+        handler: payload => ({ value: payload.value + 1 }),
+      })
     }
-  `, { define: ['js-extension-points.user.*'] })])
+  `, { handle: ['js-extension-points.*'], define: ['js-extension-points.user.*'] })])
   const runtime = createClientScriptRuntime(harness.ctx, { importSource: harness.importSource })
   await runtime.reconcile()
   assert.equal(harness.contracts.length, 1)
   assert.match(harness.contracts[0].id, /^js-extension-points\.user\.[A-Za-z0-9._-]+$/)
+  assert.equal(harness.contracts[0].mode, 'transform')
   assert.equal(harness.contracts[0].options.runtimeSource.id, 'script-client')
+  assert.equal(harness.hookRegistrations.length, 1)
+  assert.deepEqual(await harness.hookRegistrations[0].handler({ value: 2 }, {}), { value: 3 })
   await runtime.stopAll()
 })
 

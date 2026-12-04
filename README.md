@@ -6,7 +6,7 @@ Loom Studio 宿主级 Hook API 的首个运行时消费者。
 
 - 脚本源码保存为 Extension Record，类型为 `js-extension-points.script@1`；
 - 保存源码不会采用新版本；`authorizeScript` 显式启用并采用当前 `sourceSha256`；
-- Server 脚本通过 `activate(api)` 注册 observe Hook Handler，或定义 `js-extension-points.user.*` 动态 Hook Contract；
+- Server 脚本通过 `activate(api)` 注册 observe/transform/guard/action Hook Handler，或定义 `js-extension-points.user.*` 动态 Hook Contract；
 - 脚本级能力由 Record 中的 `capabilities` 控制；
 - 脚本可访问 Record、Config、State、History 的受权子集；
 - Client 脚本管理面板已接入，可创建、编辑、保存、启用和停用 Server / Client 脚本；
@@ -44,6 +44,15 @@ Loom Studio 宿主级 Hook API 的首个运行时消费者。
 - `js-extension-points/list_scripts`：只读列出脚本摘要与运行状态；
 - `js-extension-points/save_script`：保存 Record，不执行；需要本次调用审批；
 - `js-extension-points/authorize_script`：启用/停用；启用前展示 runtime、revision、Record 和脚本级能力，由宿主等待用户本次调用审批。
+
+## Hook 模式
+
+- `observe`：Handler 返回 `undefined`，不阻塞或改变主流程；
+- `transform`：Handler 串行接收上一个输出，结果必须通过 `resultSchema`；
+- `guard`：Handler 返回 `{ decision: 'allow' }` 或 `{ decision: 'deny', reason? }`；
+- `action`：每个 target/runtime 只允许一个 active Handler，返回 JSON 结果。
+
+Server、Client、Client Worker 使用相同的模式语义。Host 内置生命周期 Hook 目前仍以 observe 为主。
 
 ## Client 脚本
 
