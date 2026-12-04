@@ -94,7 +94,7 @@ export function activate(ctx) {
       const title = doc.createElement('h2')
       title.textContent = 'JS Extension Points'
       const subtitle = doc.createElement('small')
-      subtitle.textContent = '可信本地 Server / Client 脚本。保存不会执行；启用前必须确认源码哈希与能力。'
+      subtitle.textContent = '可信本地 Server / Client / Client Worker 脚本。保存不会执行；启用前必须确认源码哈希与能力。'
       heading.append(title, subtitle)
       const headerActions = doc.createElement('div')
       headerActions.className = 'actions'
@@ -119,7 +119,7 @@ export function activate(ctx) {
       const runtimeLabel = doc.createElement('label')
       runtimeLabel.textContent = '运行环境'
       const runtimeInput = doc.createElement('select')
-      for (const [value, label] of [['server', 'Server（Node.js）'], ['client', 'Client（同源浏览器）'], ['client-worker', 'Client Worker（尚未启用）']]) {
+      for (const [value, label] of [['server', 'Server（Node.js）'], ['client', 'Client（同源浏览器）'], ['client-worker', 'Client Worker（线程隔离）']]) {
         const option = doc.createElement('option')
         option.value = value
         option.textContent = label

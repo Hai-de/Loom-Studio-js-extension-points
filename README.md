@@ -2,7 +2,7 @@
 
 Loom Studio 宿主级 Hook API 的首个运行时消费者。
 
-当前状态：Server + Client 垂直切片。
+当前状态：Server + Client + Client Worker 垂直切片。
 
 - 脚本源码保存为 Extension Record，类型为 `js-extension-points.script@1`；
 - 保存源码不会采用新版本；`authorizeScript` 显式启用并采用当前 `sourceSha256`；
@@ -10,8 +10,8 @@ Loom Studio 宿主级 Hook API 的首个运行时消费者。
 - 脚本级能力由 Record 中的 `capabilities` 控制；
 - 脚本可访问 Record、Config、State、History 的受权子集；
 - Client 脚本管理面板已接入，可创建、编辑、保存、启用和停用 Server / Client 脚本；
-- Client 用户脚本通过同源 ESM 加载，可使用 Hook、只读 Record、Config、State 订阅、History 和 DOM 容器 API；
-- Client Worker 用户脚本执行运行时尚未接入。
+- Client 用户脚本通过同源 ESM 加载，可使用 Hook、Record 读取、Config、State 订阅、History 和 DOM 容器 API；
+- Client Worker 用户脚本通过独立 Web Worker 运行，可通过 MessagePort 代理注册 Hook、读写受权 Config 和只读 Record/State/History；DOM 与 State 写入不可用。
 
 宿主 API 方案见仓库根目录：
 
@@ -58,6 +58,8 @@ Client 脚本可调用：
 - `api.logger` 与 `api.signal`。
 
 Client 与 Server 脚本都使用同一源码哈希、Record revision、脚本级 grant 和动态 Hook 命名规则。Client 脚本不是安全沙箱，与宿主同源运行。
+
+Client Worker 脚本还可以调用 `api.hooks.*`、`api.configs.*`、`api.records.list/get`、`api.state.get`、`api.history.project/extract` 和 `api.logger`。Worker 与 UI 通过消息桥隔离，不提供 DOM 或 State 写入。
 
 ## 验证
 
