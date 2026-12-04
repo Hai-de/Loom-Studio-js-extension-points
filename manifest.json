@@ -44,6 +44,9 @@
             "name": "js-extension-points.listActiveScripts"
           },
           {
+            "name": "js-extension-points.listHooks"
+          },
+          {
             "name": "js-extension-points.saveScript"
           },
           {

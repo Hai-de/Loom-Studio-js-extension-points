@@ -194,6 +194,16 @@ test('exposes only enabled adopted client sources to the client runtime', async 
   await harness.dispose()
 })
 
+test('lists visible server Hook contracts with handler metadata', async () => {
+  const harness = createHarness()
+  await activate(harness.ctx)
+  const result = await harness.rpc('js-extension-points.listHooks', { includeHandlers: true })
+  assert.equal(result.hooks.length, 1)
+  assert.equal(result.hooks[0].contract.id, 'loom.extension.activated')
+  assert.deepEqual(harness.hookListQueries.at(-1), { includeHandlers: true })
+  await harness.dispose()
+})
+
 test('registers Agent Tools and gates script save with user approval', async () => {
   const harness = createHarness()
   await activate(harness.ctx)
@@ -241,6 +251,7 @@ function createHarness() {
   const contracts = []
   const diagnostics = []
   const agentTools = []
+  const hookListQueries = []
   const disposers = []
   const lifecycle = new AbortController()
   const logger = {
@@ -302,7 +313,13 @@ function createHarness() {
       register(input) { hookRegistrations.push(input); return { dispose: async () => { const index = hookRegistrations.indexOf(input); if (index >= 0) hookRegistrations.splice(index, 1) } } },
       define(input, options) { contracts.push({ ...input, options }); return { dispose: async () => { const index = contracts.findIndex(item => item.id === input.id); if (index >= 0) contracts.splice(index, 1) } } },
       async invoke(input) { return { status: 'no_handler', invocationId: 'test', runtime: 'server', hookId: input.hookId, hookVersion: input.version, durationMs: 0, handlers: [] } },
-      async list() { return [] },
+      async list(input) {
+        hookListQueries.push(input)
+        return [{
+          contract: { id: 'loom.extension.activated', version: 1, runtime: 'server', source: { kind: 'host', id: 'kernel' } },
+          handlers: [],
+        }]
+      },
     },
     state: {
       async read() { throw new Error('not used') },
@@ -320,6 +337,7 @@ function createHarness() {
     contracts,
     diagnostics,
     agentTools,
+    hookListQueries,
     rpc: (name, params) => {
       const handler = rpcHandlers.get(name)
       if (!handler) throw new Error(`RPC not registered: ${name}`)

@@ -124,6 +124,18 @@ export async function activate(ctx) {
     return { script: publicScript(entry, true) }
   }
 
+  async function listHooks(params) {
+    const input = params === undefined || params === null ? {} : readObject(params, 'listHooks params')
+    if (input.includeHandlers !== undefined && typeof input.includeHandlers !== 'boolean') throw new Error('includeHandlers must be a boolean')
+    if (input.hookId !== undefined && typeof input.hookId !== 'string') throw new Error('hookId must be a string')
+    return {
+      hooks: await ctx.hooks.list({
+        ...(input.hookId === undefined ? {} : { hookId: input.hookId }),
+        ...(input.includeHandlers === undefined ? {} : { includeHandlers: input.includeHandlers }),
+      }),
+    }
+  }
+
   async function listActiveScripts() {
     const entries = await listRecords()
     return {
@@ -147,6 +159,7 @@ export async function activate(ctx) {
   ctx.rpc.register('js-extension-points.listScripts', listScripts)
   ctx.rpc.register('js-extension-points.getScript', getScript)
   ctx.rpc.register('js-extension-points.listActiveScripts', listActiveScripts)
+  ctx.rpc.register('js-extension-points.listHooks', listHooks)
   ctx.rpc.register('js-extension-points.saveScript', saveScript)
   ctx.rpc.register('js-extension-points.authorizeScript', authorizeScript)
   ctx.rpc.register('js-extension-points.deleteScript', deleteScript)

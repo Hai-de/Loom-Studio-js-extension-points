@@ -23,6 +23,7 @@ Loom Studio 宿主级 Hook API 的首个运行时消费者。
 - `js-extension-points.listScripts`
 - `js-extension-points.getScript`
 - `js-extension-points.listActiveScripts`
+- `js-extension-points.listHooks`
 - `js-extension-points.saveScript`
 - `js-extension-points.authorizeScript`
 - `js-extension-points.deleteScript`
@@ -35,7 +36,8 @@ Loom Studio 宿主级 Hook API 的首个运行时消费者。
 2. 在扩展授权面板授予 Server 和 Client 模块所需的 `hooks.handle`、`hooks.define`、`hooks.invoke`；
 3. 打开扩展工作台的 “JS Extension Points” 面板；
 4. 新建脚本、保存源码，再点击“启用并执行”并确认源码哈希与能力；
-5. Agent Tool 可列出、保存和授权脚本；保存不执行，授权执行必须经过宿主针对每次调用的工具审批，不提供持久免审。
+5. 点击“查看 Hook 注册表”检查当前可见的 Server / Client Hook Contract 与 Handler；
+6. Agent Tool 可列出、保存和授权脚本；保存不执行，授权执行必须经过宿主针对每次调用的工具审批，不提供持久免审。
 
 ## Agent Tools
 

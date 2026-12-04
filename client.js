@@ -75,6 +75,7 @@ export function activate(ctx) {
         textarea { resize: vertical; }
         textarea.source { min-height: 300px; font-family: var(--loom-font-family-mono); font-size: 12px; line-height: 1.45; tab-size: 2; }
         textarea.capabilities { min-height: 150px; font-family: var(--loom-font-family-mono); font-size: 11px; line-height: 1.4; }
+        pre.hooks { margin: 0; max-height: 260px; overflow: auto; white-space: pre-wrap; border: 1px solid var(--loom-color-border); border-radius: var(--loom-radius-control); background: var(--loom-color-surface-inset); padding: 9px; font-family: var(--loom-font-family-mono); font-size: 11px; line-height: 1.4; }
         button { border: 1px solid var(--loom-color-border); border-radius: var(--loom-radius-control); background: var(--loom-color-surface); color: inherit; padding: 6px 10px; cursor: pointer; }
         button.primary { border-color: var(--loom-color-accent); background: var(--loom-color-accent); color: var(--loom-color-accent-foreground); }
         button.danger { color: var(--loom-color-danger); }
@@ -147,13 +148,17 @@ export function activate(ctx) {
       const disableButton = button('停用', () => runAction(disableScript))
       const deleteButton = button('删除', () => runAction(deleteScript), 'danger')
       const reconcileButton = button('重载运行时', () => runAction(reconcileRuntime))
-      actions.append(saveButton, enableButton, disableButton, reconcileButton, deleteButton)
+      const hooksButton = button('查看 Hook 注册表', () => runAction(listHooks))
+      actions.append(saveButton, enableButton, disableButton, reconcileButton, hooksButton, deleteButton)
 
       const status = doc.createElement('div')
       status.className = 'status'
       status.setAttribute('role', 'status')
+      const hooksOutput = doc.createElement('pre')
+      hooksOutput.className = 'hooks'
+      hooksOutput.hidden = true
 
-      editor.append(nameLabel, runtimeLabel, sourceLabel, capabilitiesLabel, actions, status)
+      editor.append(nameLabel, runtimeLabel, sourceLabel, capabilitiesLabel, actions, status, hooksOutput)
       layout.append(list, editor)
       shell.append(header, layout)
       root.append(style, shell)
@@ -169,7 +174,7 @@ export function activate(ctx) {
 
       function setBusy(value) {
         state.busy = value
-        for (const element of [newButton, refreshButton, saveButton, enableButton, disableButton, deleteButton, reconcileButton]) {
+        for (const element of [newButton, refreshButton, saveButton, enableButton, disableButton, deleteButton, reconcileButton, hooksButton]) {
           element.disabled = value
         }
         nameInput.disabled = value
@@ -361,6 +366,20 @@ export function activate(ctx) {
         renderList()
         const statuses = [...state.runtime, ...local.filter(item => !state.runtime.some(server => server.recordId === item.recordId))]
         setStatus(`运行时已重载。\n${statuses.map(item => `${item.recordId}: ${item.state}${item.error ? ` (${item.error})` : ''}`).join('\n') || '没有脚本实例。'}`)
+      }
+
+      async function listHooks() {
+        const [clientHooks, serverResult] = await Promise.all([
+          ctx.hooks.list({ includeHandlers: true }),
+          ctx.rpc.call('js-extension-points.listHooks', { includeHandlers: true }),
+        ])
+        const registry = {
+          server: Array.isArray(serverResult?.hooks) ? serverResult.hooks : [],
+          client: Array.isArray(clientHooks) ? clientHooks : [],
+        }
+        hooksOutput.hidden = false
+        hooksOutput.textContent = JSON.stringify(registry, null, 2)
+        setStatus(`Hook 注册表：Server ${registry.server.length} 个，Client ${registry.client.length} 个。`)
       }
 
       function clearEditor() {
