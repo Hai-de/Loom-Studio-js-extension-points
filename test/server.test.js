@@ -1,3 +1,4 @@
+/* global AbortController, crypto, structuredClone */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { activate } from '../server.js'
@@ -161,14 +162,53 @@ test('rejects script access when the per-script capability is not granted', asyn
   await harness.dispose()
 })
 
+test('registers Agent Tools and gates script save with user approval', async () => {
+  const harness = createHarness()
+  await activate(harness.ctx)
+  assert.deepEqual(harness.agentTools.map(tool => tool.toolId).sort(), [
+    'js-extension-points/authorize_script',
+    'js-extension-points/list_scripts',
+    'js-extension-points/save_script',
+  ])
+  const saveTool = harness.agentTools.find(tool => tool.toolId === 'js-extension-points/save_script')
+  assert.ok(saveTool?.options?.approve)
+  const approvals = []
+  const argumentsValue = {
+    name: 'Approved script',
+    runtime: 'server',
+    source: 'export async function activate() {}',
+  }
+  const decision = await saveTool.options.approve({
+    toolId: 'js-extension-points/save_script',
+    input: { arguments: argumentsValue },
+    signal: new AbortController().signal,
+    requestUserApproval: async request => {
+      approvals.push(request)
+      return { decision: 'allow' }
+    },
+  })
+  assert.deepEqual(decision, { decision: 'allow' })
+  assert.equal(approvals.length, 1)
+  assert.match(approvals[0].message, /保存本身不会执行代码/)
+  assert.equal(approvals[0].preview.kind, 'text')
+  assert.equal(approvals[0].preview.content, argumentsValue.source)
+
+  const saved = await saveTool.handler({ arguments: argumentsValue })
+  assert.equal(saved.ok, true)
+  assert.equal(saved.script.name, 'Approved script')
+  assert.equal(saved.script.enabled, false)
+  assert.equal('source' in saved.script, false)
+  await harness.dispose()
+})
+
 function createHarness() {
   const records = new Map()
   let nextRecord = 1
-  let nextVersion = 1
   const rpcHandlers = new Map()
   const hookRegistrations = []
   const contracts = []
   const diagnostics = []
+  const agentTools = []
   const disposers = []
   const lifecycle = new AbortController()
   const logger = {
@@ -214,6 +254,12 @@ function createHarness() {
     },
     diagnostics: { report: input => { diagnostics.push(input) } },
     rpc: { register: (name, handler) => { rpcHandlers.set(name, handler); return { dispose() {} } } },
+    agentTools: {
+      register(toolId, handler, options) {
+        agentTools.push({ toolId, handler, options })
+        return { dispose() {} }
+      },
+    },
     storage: {
       records: recordsApi,
       configs: {
@@ -241,6 +287,7 @@ function createHarness() {
     hookRegistrations,
     contracts,
     diagnostics,
+    agentTools,
     rpc: (name, params) => {
       const handler = rpcHandlers.get(name)
       if (!handler) throw new Error(`RPC not registered: ${name}`)

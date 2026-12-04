@@ -1,0 +1,15 @@
+{
+  "name": "列出 JS 扩展脚本",
+  "description": "列出 js-extension-points 包中保存的脚本、启用状态、源码哈希与运行状态，不返回源码。",
+  "input": {
+    "kind": "structured",
+    "schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  "prompt": {
+    "guidance": "只读工具。读取源码请让用户打开扩展面板；不要根据名称猜测脚本内容。"
+  }
+}

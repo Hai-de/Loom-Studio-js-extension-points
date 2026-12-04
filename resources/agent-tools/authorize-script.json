@@ -1,0 +1,21 @@
+{
+  "name": "启用或停用 JS 扩展脚本",
+  "description": "显式启用/停用指定脚本。启用时宿主会先请求用户确认源码哈希、runtime 与脚本级能力，然后才采用并执行当前 Record revision。",
+  "input": {
+    "kind": "structured",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "recordId": { "type": "string", "description": "脚本 Record ID。" },
+        "expectedVersion": { "type": "integer", "description": "最近读取的 recordVersion。" },
+        "enabled": { "type": "boolean", "description": "true 表示启用并执行；false 表示停用。" },
+        "capabilities": { "type": "object", "description": "脚本级能力对象；启用时用户会在审批预览中看到完整内容。" }
+      },
+      "required": ["recordId", "expectedVersion", "enabled", "capabilities"],
+      "additionalProperties": false
+    }
+  },
+  "prompt": {
+    "guidance": "启用脚本会在用户批准工具调用后立即执行受信任本地代码。不得声称已经获得批准，也不得绕过宿主审批。停用时也必须调用本工具，而不是直接修改 Record。"
+  }
+}

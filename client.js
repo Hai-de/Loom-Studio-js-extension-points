@@ -1,3 +1,4 @@
+/* global document, window */
 const rendererDefinition = {
   id: 'scripts',
   name: 'JS Extension Points',

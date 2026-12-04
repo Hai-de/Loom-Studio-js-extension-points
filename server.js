@@ -1,3 +1,4 @@
+/* global structuredClone */
 import { createHash } from 'node:crypto'
 import {
   SCRIPT_RECORD_TYPE,
@@ -139,6 +140,49 @@ export async function activate(ctx) {
   ctx.rpc.register('js-extension-points.listRuntime', listRuntime)
   ctx.rpc.register('js-extension-points.reconcileScripts', reconcileScripts)
 
+  ctx.agentTools.register('js-extension-points/list_scripts', async () => {
+    const result = await listScripts()
+    return { ok: true, scripts: result.scripts, runtime: result.runtime }
+  })
+
+  ctx.agentTools.register('js-extension-points/save_script', async input => {
+    const params = readObject(input.arguments, 'save_script arguments')
+    const saved = await saveScript(params)
+    return { ok: true, script: scriptSummary(saved.script) }
+  }, {
+    approve: async context => await context.requestUserApproval({
+      title: '保存 JS 扩展脚本',
+      message: `将保存脚本到 Extension Record。保存本身不会执行代码。\n\n${String(context.input.arguments?.name ?? '未命名脚本')}`,
+      severity: 'warning',
+      preview: typeof context.input.arguments?.source === 'string'
+        ? { kind: 'text', title: String(context.input.arguments.name ?? 'JavaScript'), language: 'javascript', content: context.input.arguments.source }
+        : undefined,
+      allowLabel: '允许保存',
+      denyLabel: '取消',
+    }),
+  })
+
+  ctx.agentTools.register('js-extension-points/authorize_script', async input => {
+    const params = readObject(input.arguments, 'authorize_script arguments')
+    const authorized = await authorizeScript(params)
+    return {
+      ok: true,
+      script: scriptSummary(authorized.script),
+      runtime: authorized.runtime.filter(item => item.recordId === authorized.script.recordId),
+    }
+  }, {
+    approve: async context => await context.requestUserApproval({
+      title: context.input.arguments?.enabled === false ? '停用 JS 扩展脚本' : '启用并执行 JS 扩展脚本',
+      message: context.input.arguments?.enabled === false
+        ? '该操作会释放当前脚本运行实例。'
+        : '该操作会采用指定 Record revision 并以受信任本地 Node.js 代码执行。请确认脚本、源码哈希和脚本级能力。',
+      severity: 'danger',
+      preview: { kind: 'json', title: '执行参数', value: context.input.arguments ?? null },
+      allowLabel: context.input.arguments?.enabled === false ? '允许停用' : '允许执行',
+      denyLabel: '取消',
+    }),
+  })
+
   ctx.lifecycle.onDispose(() => runtime.stopAll())
 
   try {
@@ -151,6 +195,11 @@ export async function activate(ctx) {
       source: 'js-extension-points',
     })
   }
+}
+
+function scriptSummary(script) {
+  const { source: _source, ...summary } = script
+  return summary
 }
 
 function publicScript(entry, includeSource) {

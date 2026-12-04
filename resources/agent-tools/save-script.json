@@ -1,0 +1,24 @@
+{
+  "name": "保存 JS 扩展脚本",
+  "description": "把用户提供的 JavaScript 源码保存为 js-extension-points 的 Extension Record。保存不会执行脚本，也不会启用它。",
+  "input": {
+    "kind": "structured",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "recordId": { "type": "string", "description": "更新已有脚本时传；创建新脚本时省略。" },
+        "expectedVersion": { "type": "integer", "description": "更新已有脚本时必填，使用最近读取的 recordVersion。" },
+        "name": { "type": "string", "description": "脚本名称。" },
+        "description": { "type": "string", "description": "可选说明。" },
+        "runtime": { "type": "string", "enum": ["server"], "description": "当前 Agent Tool 只允许保存 server 脚本。" },
+        "source": { "type": "string", "description": "完整 JavaScript 源码，必须导出 activate(api)。" },
+        "suggestedOrder": { "type": "integer", "description": "可选排序值。" }
+      },
+      "required": ["name", "runtime", "source"],
+      "additionalProperties": false
+    }
+  },
+  "prompt": {
+    "guidance": "保存前必须由用户明确批准工具调用。保存本身绝不执行代码；执行只能由后续 authorize_script 工具在用户再次批准后发生。"
+  }
+}

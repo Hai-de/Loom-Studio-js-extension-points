@@ -67,6 +67,17 @@
             "selector": "js-extension-points.user.*",
             "reason": "用户脚本可以定义自己的 public observe Hook Contract"
           }
+        ],
+        "agentToolHandlers": [
+          {
+            "toolId": "js-extension-points/list_scripts"
+          },
+          {
+            "toolId": "js-extension-points/save_script"
+          },
+          {
+            "toolId": "js-extension-points/authorize_script"
+          }
         ]
       }
     },
@@ -87,5 +98,21 @@
         ]
       }
     }
-  ]
+  ],
+  "contributes": {
+    "agentTools": [
+      {
+        "id": "js-extension-points/list_scripts",
+        "source": "./resources/agent-tools/list-scripts.json"
+      },
+      {
+        "id": "js-extension-points/save_script",
+        "source": "./resources/agent-tools/save-script.json"
+      },
+      {
+        "id": "js-extension-points/authorize_script",
+        "source": "./resources/agent-tools/authorize-script.json"
+      }
+    ]
+  }
 }
