@@ -54,6 +54,23 @@ Loom Studio 宿主级 Hook API 的首个运行时消费者。
 
 Server、Client、Client Worker 使用相同的模式语义。Host 内置生命周期 Hook 目前仍以 observe 为主。
 
+## 已接入 Host Hook 调用点
+
+Server：
+
+- `loom.rpc.beforeDispatch`：guard，拒绝时 RPC Handler 不执行；
+- `loom.rpc.invoked` / `loom.rpc.completed`：observe；
+- `loom.document.beforeWrite`：guard，拒绝时不启动 Document 写入事务；
+- `loom.extension.activated` / `loom.extension.disposed`：observe。
+
+Client：
+
+- `loom.client.command.beforeExecute`：guard；
+- `loom.client.command.invoked` / `loom.client.command.completed`：observe；
+- `loom.client.notification.transform`：transform，通知显示前转换；
+- `loom.client.renderer.mounted` / `loom.client.renderer.disposed`：observe；
+- `loom.client.extensionActivated` / `loom.client.extensionDisposed`：observe。
+
 ## Client 脚本
 
 Client 脚本可调用：
