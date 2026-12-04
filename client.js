@@ -64,7 +64,7 @@ export function activate(ctx) {
       const style = doc.createElement('style')
       style.textContent = `
         :host { color: var(--loom-color-text); font-family: var(--loom-font-family-sans); }
-        .shell { display: grid; gap: 14px; padding: 18px; box-sizing: border-box; min-height: 100%; }
+        .shell { display: grid; gap: 14px; padding: 18px; box-sizing: border-box; min-height: 100%; pointer-events: auto; }
         .header, .actions, .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
         .header { justify-content: space-between; }
         h2, h3, p { margin: 0; }
